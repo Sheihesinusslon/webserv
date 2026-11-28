@@ -113,15 +113,21 @@ WATCHDOG=$!
 sleep 0.3
 if ss -ltn 2>/dev/null | grep -q ":8700 "; then ok "port 8700 is listening"; else ko "port 8700 is listening"; fi
 if ss -ltn 2>/dev/null | grep -q "127.0.0.1:8701 "; then ok "port 8701 is loopback only"; else ko "port 8701 is loopback only"; fi
-REPLY=$(timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8700; printf "GET / HTTP/1.1\r\nHost: x\r\n\r\n" >&3; cat <&3' 2>/dev/null)
+REPLY=$(timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8700; printf "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n" >&3; cat <&3' 2>/dev/null)
 case "$REPLY" in
 	"HTTP/1.1 200 OK"*) ok "answers HTTP on 8700" ;;
 	*) ko "answers HTTP on 8700" ;;
 esac
-REPLY=$(timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8701; printf "GET / HTTP/1.1\r\n\r\n" >&3; cat <&3' 2>/dev/null)
+REPLY=$(timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8701; printf "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n" >&3; cat <&3' 2>/dev/null)
 case "$REPLY" in
-	*"Hello, world!"*) ok "answers HTTP on 8701" ;;
+	"HTTP/1.1 200 OK"*) ok "answers HTTP on 8701" ;;
 	*) ko "answers HTTP on 8701" ;;
+esac
+if curl -sv --max-time 3 http://127.0.0.1:8700/ http://127.0.0.1:8700/ 2>&1 | grep -q "Re-using existing connection"; then ok "keep-alive: curl reuses the connection"; else ko "keep-alive: curl reuses the connection"; fi
+REPLY=$(timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8700; printf "GET / HTTP/1.1\r\n\r\n" >&3; cat <&3' 2>/dev/null)
+case "$REPLY" in
+	"HTTP/1.1 400 Bad Request"*) ok "HTTP/1.1 without Host: 400, then closed" ;;
+	*) ko "HTTP/1.1 without Host: 400, then closed" ;;
 esac
 if kill -0 $SOCK_PID 2>/dev/null; then ok "server keeps running after requests"; else ko "server keeps running after requests"; fi
 kill -INT $SOCK_PID
@@ -152,7 +158,7 @@ sleep 0.3
 if kill -0 $SOCK_PID 2>/dev/null; then ok "server starts instead of failing to bind"; else ko "server starts instead of failing to bind"; fi
 if ss -ltn 2>/dev/null | grep -q "0.0.0.0:8710 "; then ok "only the wildcard socket for 8710"; else ko "only the wildcard socket for 8710"; fi
 if ss -ltn 2>/dev/null | grep -q "127.0.0.1:8710 "; then ko "no separate 127.0.0.1:8710 socket"; else ok "no separate 127.0.0.1:8710 socket"; fi
-REPLY=$(timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8710; printf "GET / HTTP/1.1\r\nHost: b.test\r\n\r\n" >&3; cat <&3' 2>/dev/null)
+REPLY=$(timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8710; printf "GET / HTTP/1.1\r\nHost: b.test\r\nConnection: close\r\n\r\n" >&3; cat <&3' 2>/dev/null)
 case "$REPLY" in
 	"HTTP/1.1 200 OK"*) ok "answers on 127.0.0.1:8710" ;;
 	*) ko "answers on 127.0.0.1:8710" ;;
@@ -166,16 +172,19 @@ echo "-- out of memory: drop the client, keep serving"
 # (ASan reserves shadow memory far beyond the cap). Its startup failure must not
 # be mistaken for a finding, so the probe runs with ASAN_OPTIONS cleared - otherwise
 # CI's log_path would capture it as a report.
-if (ulimit -v 65536; ASAN_OPTIONS= $BIN -t tests/configs/valid/bind.conf) > /dev/null 2>&1; then
+# The request is a 300 MB body the config allows (oom.conf): a request line or
+# header that long is refused by the parser after 8 KB, before memory runs out.
+if (ulimit -v 65536; ASAN_OPTIONS= $BIN -t tests/configs/valid/oom.conf) > /dev/null 2>&1; then
 	SOCK_OUT="$(mktemp /tmp/webserv_oom.XXXXXX)"
-	(ulimit -v 65536; exec $BIN tests/configs/valid/bind.conf) > "$SOCK_OUT" 2>&1 &
+	(ulimit -v 65536; exec $BIN tests/configs/valid/oom.conf) > "$SOCK_OUT" 2>&1 &
 	SOCK_PID=$!
 	sleep 0.3
-	head -c 300M /dev/zero | timeout 20 bash -c 'cat > /dev/tcp/127.0.0.1/8700' 2>/dev/null
+	{ printf "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 314572800\r\n\r\n"; head -c 300M /dev/zero; } \
+		| timeout 20 bash -c 'cat > /dev/tcp/127.0.0.1/8720' 2>/dev/null
 	sleep 0.3
 	if grep -q "bad_alloc" "$SOCK_OUT"; then ok "allocation failure is caught and logged"; else ko "allocation failure is caught and logged"; fi
 	if kill -0 $SOCK_PID 2>/dev/null; then ok "server survives it"; else ko "server survives it"; fi
-	REPLY=$(timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8700; printf "GET / HTTP/1.1\r\n\r\n" >&3; cat <&3' 2>/dev/null)
+	REPLY=$(timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8720; printf "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n" >&3; cat <&3' 2>/dev/null)
 	case "$REPLY" in
 		"HTTP/1.1 200 OK"*) ok "still answers other clients" ;;
 		*) ko "still answers other clients" ;;
@@ -189,7 +198,7 @@ else
 	echo "SKIP the binary cannot start under ulimit -v (sanitizer build)"
 fi
 
-echo "-- unit tests against the config objects"
+echo "-- unit tests: config, loop, http"
 UNIT_SRC="src/config/Config.cpp src/config/ConfigParser.cpp \
 	src/config/ConfigTokenizer.cpp src/config/Listener.cpp \
 	src/config/LocationConfig.cpp src/config/ServerConfig.cpp \
