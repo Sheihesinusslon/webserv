@@ -69,6 +69,14 @@ bool	Connection::shouldClose() const
 	return (_close);
 }
 
+// Nothing left to send, and nothing more will be answered: either the last
+// response asked to close, or the client stopped sending (half-close) and
+// what it sent is not a request it can still complete.
+bool	Connection::finished() const
+{
+	return (_out.empty() && (_close || _readClosed));
+}
+
 void	Connection::touch()
 {
 	_lastActivity = std::time(NULL);

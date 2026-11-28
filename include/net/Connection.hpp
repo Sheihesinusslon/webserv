@@ -25,6 +25,7 @@ public:
 
 	void			markClose();
 	bool			shouldClose() const;
+	bool			finished() const;
 
 	void			touch();
 	bool			idleLongerThan(int seconds) const;

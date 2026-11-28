@@ -254,26 +254,31 @@ void	EventLoop::onReadable(Connection &connection)
 	ssize_t	received;
 
 	received = recv(connection.fd(), chunk, sizeof(chunk), 0);
-	if (received == 0 && connection.wantsWrite())
-	{
-		// half-close: the client is done sending but still reading, so finish
-		// the response first; stop polling for input, it would fire forever
-		connection.stopReading();
-		connection.markClose();
-		return ;
-	}
-	if (received <= 0)
+	if (received < 0)
 	{
 		closeConnection(connection.fd());
 		return ;
 	}
-	connection.touch();
-	connection.inBuffer().append(chunk, static_cast<std::size_t>(received));
-	serveRequest(connection);
+	if (received == 0)
+	{
+		// half-close: the client is done sending but may still read what it
+		// is owed; stop polling for input, it would fire forever
+		connection.stopReading();
+	}
+	else
+	{
+		connection.touch();
+		connection.inBuffer().append(chunk, static_cast<std::size_t>(received));
+		serveRequest(connection);
+	}
+	if (connection.finished())
+		closeConnection(connection.fd());
 }
 
 // Move the received bytes into the parser. Once the request is whole, or the
-// parser refused it, the handler answers it.
+// parser refused it, the handler answers it. One request at a time: while a
+// response is still being sent, new bytes wait in _in, so responses go out in
+// order and only one is ever buffered.
 void	EventLoop::serveRequest(Connection &connection)
 {
 	HttpRequest			&request = connection.request();
@@ -285,6 +290,8 @@ void	EventLoop::serveRequest(Connection &connection)
 		in.clear();		// the last response is already decided
 		return ;
 	}
+	if (connection.wantsWrite() || in.empty())
+		return ;
 	state = request.feed(in.data(), in.size());
 	in.clear();
 	if (state == HttpRequest::HeadersDone)
@@ -295,6 +302,7 @@ void	EventLoop::serveRequest(Connection &connection)
 	if (state == HttpRequest::Incomplete)
 		return ;
 	queueResult(connection, _handler.handle(request, connection.client()));
+	in = request.takeLeftover();	// the start of a pipelined next request
 	request.reset();
 }
 
@@ -320,7 +328,9 @@ void	EventLoop::onWritable(Connection &connection)
 	}
 	connection.touch();
 	out.erase(0, static_cast<std::size_t>(sent));
-	if (out.empty() && connection.shouldClose())
+	if (out.empty())
+		serveRequest(connection);	// the next request may already be in _in
+	if (connection.finished())
 		closeConnection(connection.fd());
 }
 
