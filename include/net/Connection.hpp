@@ -4,16 +4,16 @@
 # include <ctime>
 # include <string>
 
-# include "config/Listener.hpp"
+# include "http/RequestHandler.hpp"
 
 class Connection
 {
 public:
-	Connection(int fd, const Listener &local);
+	Connection(int fd, const Client &client);
 	~Connection();
 
 	int				fd() const;
-	const Listener	&local() const;
+	const Client	&client() const;
 
 	std::string		&inBuffer();
 	std::string		&outBuffer();
@@ -33,7 +33,7 @@ private:
 	Connection	&operator=(const Connection &other);
 
 	int			_fd;
-	Listener	_local;
+	Client		_client;
 	std::string	_in;
 	std::string	_out;
 	bool		_close;

@@ -209,21 +209,29 @@ const Socket	*EventLoop::listeningSocket(int fd) const
 	return (NULL);
 }
 
-static Listener	localAddress(int fd, const Listener &fallback)
+// Both ends of an accepted socket: local from getsockname, falling back to the
+// listener's address; peer from what accept() filled in.
+static Client	clientOf(int fd, const struct sockaddr *peer,
+					const Listener &fallback)
 {
-	Listener	local;
+	Client	client;
 
-	if (!Listener::fromSocket(fd, local))
-		return (fallback);
-	return (local);
+	if (!Listener::fromSocket(fd, client.local))
+		client.local = fallback;
+	Listener::fromAddress(peer, client.peer);
+	return (client);
 }
 
 void	EventLoop::acceptFrom(const Socket &socket)
 {
-	Connection	*connection;
-	int			fd;
+	struct sockaddr_storage	peer;
+	socklen_t				peerLength;
+	Connection				*connection;
+	int						fd;
 
-	fd = accept(socket.fd(), NULL, NULL);
+	peerLength = sizeof(peer);
+	fd = accept(socket.fd(), reinterpret_cast<struct sockaddr *>(&peer),
+			&peerLength);
 	if (fd < 0)
 		return ;
 	if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
@@ -234,7 +242,9 @@ void	EventLoop::acceptFrom(const Socket &socket)
 	connection = NULL;
 	try
 	{
-		connection = new Connection(fd, localAddress(fd, socket.listener()));
+		connection = new Connection(fd, clientOf(fd,
+					reinterpret_cast<struct sockaddr *>(&peer),
+					socket.listener()));
 		_connections[fd] = connection;
 	}
 	catch (const std::exception &)

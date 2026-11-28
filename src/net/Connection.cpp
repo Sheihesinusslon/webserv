@@ -2,9 +2,9 @@
 
 #include <unistd.h>
 
-Connection::Connection(int fd, const Listener &local)
+Connection::Connection(int fd, const Client &client)
 	: _fd(fd),
-	  _local(local),
+	  _client(client),
 	  _in(""),
 	  _out(""),
 	  _close(false),
@@ -24,9 +24,9 @@ int	Connection::fd() const
 	return (_fd);
 }
 
-const Listener	&Connection::local() const
+const Client	&Connection::client() const
 {
-	return (_local);
+	return (_client);
 }
 
 std::string	&Connection::inBuffer()
