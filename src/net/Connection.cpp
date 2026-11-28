@@ -29,6 +29,11 @@ const Client	&Connection::client() const
 	return (_client);
 }
 
+HttpRequest	&Connection::request()
+{
+	return (_request);
+}
+
 std::string	&Connection::inBuffer()
 {
 	return (_in);

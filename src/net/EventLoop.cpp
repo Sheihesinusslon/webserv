@@ -10,14 +10,6 @@
 
 static volatile sig_atomic_t	g_stop = 0;
 
-static const char	*g_helloResponse =
-	"HTTP/1.1 200 OK\r\n"
-	"Content-Type: text/plain\r\n"
-	"Content-Length: 14\r\n"
-	"Connection: close\r\n"
-	"\r\n"
-	"Hello, world!\n";
-
 static void	onSignal(int signum)
 {
 	(void)signum;
@@ -25,7 +17,7 @@ static void	onSignal(int signum)
 }
 
 EventLoop::EventLoop(const Config &config)
-	: _config(config), _idleTimeout(CLIENT_TIMEOUT_SEC)
+	: _config(config), _handler(config), _idleTimeout(CLIENT_TIMEOUT_SEC)
 {
 }
 
@@ -277,12 +269,40 @@ void	EventLoop::onReadable(Connection &connection)
 	}
 	connection.touch();
 	connection.inBuffer().append(chunk, static_cast<std::size_t>(received));
-	if (connection.inBuffer().find("\r\n\r\n") != std::string::npos)
+	serveRequest(connection);
+}
+
+// Move the received bytes into the parser. Once the request is whole, or the
+// parser refused it, the handler answers it.
+void	EventLoop::serveRequest(Connection &connection)
+{
+	HttpRequest			&request = connection.request();
+	std::string			&in = connection.inBuffer();
+	HttpRequest::State	state;
+
+	if (connection.shouldClose())
 	{
-		connection.outBuffer() = g_helloResponse;
-		connection.inBuffer().clear();
-		connection.markClose();
+		in.clear();		// the last response is already decided
+		return ;
 	}
+	state = request.feed(in.data(), in.size());
+	in.clear();
+	if (state == HttpRequest::HeadersDone)
+	{
+		request.setMaxBodySize(_handler.bodyLimit(request, connection.client()));
+		state = request.feed(NULL, 0);
+	}
+	if (state == HttpRequest::Incomplete)
+		return ;
+	queueResult(connection, _handler.handle(request, connection.client()));
+	request.reset();
+}
+
+void	EventLoop::queueResult(Connection &connection, const HandlerResult &result)
+{
+	connection.outBuffer().append(result.response);
+	if (result.close)
+		connection.markClose();
 }
 
 void	EventLoop::onWritable(Connection &connection)

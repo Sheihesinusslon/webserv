@@ -14,6 +14,7 @@ public:
 
 	int				fd() const;
 	const Client	&client() const;
+	HttpRequest		&request();
 
 	std::string		&inBuffer();
 	std::string		&outBuffer();
@@ -34,6 +35,7 @@ private:
 
 	int			_fd;
 	Client		_client;
+	HttpRequest	_request;
 	std::string	_in;
 	std::string	_out;
 	bool		_close;

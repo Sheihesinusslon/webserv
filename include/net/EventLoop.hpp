@@ -8,6 +8,7 @@
 # include <vector>
 
 # include "config/Config.hpp"
+# include "http/RequestHandler.hpp"
 # include "net/Connection.hpp"
 # include "net/Socket.hpp"
 
@@ -39,6 +40,8 @@ private:
 	void	handleEvent(const struct pollfd &event);
 	void	acceptFrom(const Socket &socket);
 	void	onReadable(Connection &connection);
+	void	serveRequest(Connection &connection);
+	void	queueResult(Connection &connection, const HandlerResult &result);
 	void	onWritable(Connection &connection);
 	void	closeConnection(int fd);
 	void	closeIdle();
@@ -46,6 +49,7 @@ private:
 	const Socket	*listeningSocket(int fd) const;
 
 	const Config					&_config;
+	RequestHandler					_handler;
 	std::vector<Socket *>			_sockets;
 	std::map<int, Connection *>		_connections;
 	int								_idleTimeout;
