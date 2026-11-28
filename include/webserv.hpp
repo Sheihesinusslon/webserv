@@ -30,6 +30,7 @@
 
 # define POLL_INTERVAL_MS 1000
 # define CLIENT_TIMEOUT_SEC 60
+# define REQUEST_TIMEOUT_SEC 30	/* request not received in full -> 408 */
 # define RECV_CHUNK_SIZE 8192
 # define CGI_TIMEOUT_SEC 30	/* script still running -> killed, 504 */
 

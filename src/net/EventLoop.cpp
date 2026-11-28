@@ -17,7 +17,8 @@ static void	onSignal(int signum)
 }
 
 EventLoop::EventLoop(const Config &config)
-	: _config(config), _handler(config), _idleTimeout(CLIENT_TIMEOUT_SEC)
+	: _config(config), _handler(config), _idleTimeout(CLIENT_TIMEOUT_SEC),
+	  _requestTimeout(REQUEST_TIMEOUT_SEC)
 {
 }
 
@@ -46,6 +47,11 @@ bool	EventLoop::stopRequested()
 void	EventLoop::setIdleTimeout(int seconds)
 {
 	_idleTimeout = seconds;
+}
+
+void	EventLoop::setRequestTimeout(int seconds)
+{
+	_requestTimeout = seconds;
 }
 
 std::size_t	EventLoop::listenerCount() const
@@ -110,7 +116,7 @@ bool	EventLoop::runOnce(int timeoutMs)
 		return (stopRequested() ? false : true);
 	if (ready > 0)
 		dispatch(fds);
-	closeIdle();
+	checkTimeouts();
 	return (true);
 }
 
@@ -292,6 +298,7 @@ void	EventLoop::serveRequest(Connection &connection)
 	}
 	if (connection.wantsWrite() || in.empty())
 		return ;
+	connection.beginRequest();
 	state = request.feed(in.data(), in.size());
 	in.clear();
 	if (state == HttpRequest::HeadersDone)
@@ -302,6 +309,7 @@ void	EventLoop::serveRequest(Connection &connection)
 	if (state == HttpRequest::Incomplete)
 		return ;
 	queueResult(connection, _handler.handle(request, connection.client()));
+	connection.endRequest();
 	in = request.takeLeftover();	// the start of a pipelined next request
 	request.reset();
 }
@@ -345,20 +353,47 @@ void	EventLoop::closeConnection(int fd)
 	_connections.erase(it);
 }
 
-void	EventLoop::closeIdle()
+void	EventLoop::checkTimeouts()
 {
 	std::map<int, Connection *>::iterator	it;
 	std::map<int, Connection *>::iterator	next;
+	int										fd;
 
 	it = _connections.begin();
 	while (it != _connections.end())
 	{
 		next = it;
 		++next;
-		if (it->second->idleLongerThan(_idleTimeout))
-			closeConnection(it->first);
+		fd = it->first;
+		try
+		{
+			checkTimeout(*it->second);
+		}
+		catch (const std::exception &e)
+		{
+			closeConnection(fd);
+			std::cerr << WEBSERV_NAME << ": fd " << fd << ": " << e.what()
+				<< std::endl;
+		}
 		it = next;
 	}
+}
+
+// Two clocks. A request not received in full within the deadline is answered
+// 408 and the connection closes once that is sent - this also catches a client
+// trickling one byte at a time, which keeps the idle timer fresh. A connection
+// silent for longer than the idle timeout, with no request in progress (between
+// keep-alive requests, or a stalled reader), is closed without an answer.
+void	EventLoop::checkTimeout(Connection &connection)
+{
+	if (connection.requestLongerThan(_requestTimeout))
+	{
+		connection.endRequest();
+		queueResult(connection,
+			_handler.timeout(connection.request(), connection.client()));
+	}
+	else if (connection.idleLongerThan(_idleTimeout))
+		closeConnection(connection.fd());
 }
 
 void	EventLoop::closeAll()

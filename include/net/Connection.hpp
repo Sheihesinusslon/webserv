@@ -30,6 +30,10 @@ public:
 	void			touch();
 	bool			idleLongerThan(int seconds) const;
 
+	void			beginRequest();
+	void			endRequest();
+	bool			requestLongerThan(int seconds) const;
+
 private:
 	Connection(const Connection &other);
 	Connection	&operator=(const Connection &other);
@@ -42,6 +46,7 @@ private:
 	bool		_close;
 	bool		_readClosed;
 	std::time_t	_lastActivity;
+	std::time_t	_requestStart;	// 0: no request in progress
 };
 
 #endif

@@ -9,7 +9,8 @@ Connection::Connection(int fd, const Client &client)
 	  _out(""),
 	  _close(false),
 	  _readClosed(false),
-	  _lastActivity(std::time(NULL))
+	  _lastActivity(std::time(NULL)),
+	  _requestStart(0)
 {
 }
 
@@ -85,4 +86,22 @@ void	Connection::touch()
 bool	Connection::idleLongerThan(int seconds) const
 {
 	return (std::time(NULL) - _lastActivity > seconds);
+}
+
+// The request deadline: from the first byte of a request reaching the parser
+// to its answer. Unlike the idle timer it is not reset by new bytes.
+void	Connection::beginRequest()
+{
+	if (_requestStart == 0)
+		_requestStart = std::time(NULL);
+}
+
+void	Connection::endRequest()
+{
+	_requestStart = 0;
+}
+
+bool	Connection::requestLongerThan(int seconds) const
+{
+	return (_requestStart != 0 && std::time(NULL) - _requestStart > seconds);
 }

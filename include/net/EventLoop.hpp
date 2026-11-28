@@ -27,6 +27,7 @@ public:
 	static bool	stopRequested();
 
 	void		setIdleTimeout(int seconds);
+	void		setRequestTimeout(int seconds);
 	std::size_t	listenerCount() const;
 	std::size_t	connectionCount() const;
 	const std::string	&error() const;
@@ -44,7 +45,8 @@ private:
 	void	queueResult(Connection &connection, const HandlerResult &result);
 	void	onWritable(Connection &connection);
 	void	closeConnection(int fd);
-	void	closeIdle();
+	void	checkTimeouts();
+	void	checkTimeout(Connection &connection);
 	void	closeAll();
 	const Socket	*listeningSocket(int fd) const;
 
@@ -53,6 +55,7 @@ private:
 	std::vector<Socket *>			_sockets;
 	std::map<int, Connection *>		_connections;
 	int								_idleTimeout;
+	int								_requestTimeout;
 	std::string						_error;
 };
 
