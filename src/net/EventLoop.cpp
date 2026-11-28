@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <iostream>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static volatile sig_atomic_t	g_stop = 0;
@@ -314,8 +315,32 @@ void	EventLoop::serveRequest(Connection &connection)
 	request.reset();
 }
 
+// From the moment handle() returns CgiPending the loop owns the script: its
+// fds must not leak and the process must be reaped.
+static void	stopCgi(const CgiProcess &cgi)
+{
+	if (cgi.input >= 0)
+		::close(cgi.input);
+	if (cgi.output >= 0)
+		::close(cgi.output);
+	if (cgi.pid > 0)
+	{
+		kill(cgi.pid, SIGKILL);
+		waitpid(cgi.pid, NULL, 0);
+	}
+}
+
 void	EventLoop::queueResult(Connection &connection, const HandlerResult &result)
 {
+	if (result.kind == HandlerResult::CgiPending)
+	{
+		// CGI pipes are not in the poll set yet (#18): stop the script and
+		// answer as if it wrote nothing. finishCgi() always returns Respond.
+		stopCgi(result.cgi);
+		queueResult(connection, _handler.finishCgi(connection.request(),
+				connection.client(), "", false));
+		return ;
+	}
 	connection.outBuffer().append(result.response);
 	if (result.close)
 		connection.markClose();
