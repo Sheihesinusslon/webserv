@@ -8,7 +8,7 @@ the contracts between modules, and how each subject requirement maps to an owner
 | part | state |
 |---|---|
 | A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath |
-| B - transport & event loop | **HTTP plugged in** (#15) - requests go through `HttpRequest` and `RequestHandler`; keep-alive, pipelining, half-close, 408 request deadline. Not yet: CGI pipes (#18), bounded buffers (#16). See [NET_MODULE.md](NET_MODULE.md) |
+| B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients. Still to do: CGI pipes in `poll()`, memory caps. See [NET_MODULE.md](NET_MODULE.md) |
 | C - http & handlers | **in progress** - request parser done (`HttpRequest`, #7); B/C contract (`RequestHandler`, #6) with stub responses; response builder and handlers not started |
 | CGI | not started |
 | `www/` content + Python test suite | not started |
@@ -256,12 +256,12 @@ Bytes that arrive while a response or a CGI is still pending stay in B's `_in` u
 
 #### A request that never finishes
 
-B keeps a deadline per request, from its first byte reaching the parser to its answer
-(`REQUEST_TIMEOUT_SEC`, 30 s). Unlike the idle timer it is not reset by new bytes, so it
-also catches a client trickling one byte at a time. When it passes, B calls `timeout()`
-and queues its answer - a 408 that always closes. The request may be partial, without
-even its headers, so C cannot rely on `Host` to pick an error page there. A connection
-with no request in progress is closed by the idle timer without an answer.
+If a request is not complete within 30 s (`REQUEST_TIMEOUT_SEC`), B calls `timeout()`
+and sends what it returns: a **408**, then the connection closes. This also catches a
+client that sends one byte at a time.
+
+Note for C: the request may be only half received, possibly without headers, so
+`timeout()` cannot count on `Host` to choose an error page.
 
 #### CGI: the pending answer
 
@@ -292,11 +292,10 @@ The loop needs a pipe fd -> `Connection` lookup to dispatch pipe events. While a
 pending, `_out` is empty but the connection is not idle: a half-close must keep it, as it
 does for pending output.
 
-Requests are wired into the loop (#15, see NET_MODULE.md *Serving a request*); the CGI
-pipes are #18, starting the script and parsing its output is #17. Until #18, B stops a
-`CgiPending` script at once - kill, `waitpid`, close both fds - and queues `finishCgi()`'s
-answer, so a handler that starts scripts early cannot leak. `handle()`, `timeout()` and
-`finishCgi()` answer with built-in stub responses until #8 and #10 land.
+**Today:** requests are served through the loop (NET_MODULE.md, *Serving a request*), but
+CGI pipes are not polled yet. If `handle()` starts a script, B stops it right away,
+cleans up, and sends `finishCgi()`'s answer, so nothing leaks. `handle()`, `timeout()`
+and `finishCgi()` still return placeholder answers.
 
 ---
 
@@ -316,8 +315,8 @@ answer, so a handler that starts scripts early cannot leak. `handle()`, `timeout
 8. **C** — serialize status line, headers, and body into one buffer.
 9. **B** — `poll()` reports the client is writable; `send()` part of the buffer.
    Repeat until drained.
-10. **B** — keep the connection alive or close it, as `HandlerResult::close` says;
-    reset the parser and feed it what followed the request (pipelining).
+10. **B** — keep the connection open or close it, as C decided; if the client already
+    sent the next request, serve it.
 
 At no point does C call `recv`, `send`, or `poll`. At no point does B inspect a header.
 

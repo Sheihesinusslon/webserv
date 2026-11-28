@@ -172,8 +172,6 @@ echo "-- out of memory: drop the client, keep serving"
 # (ASan reserves shadow memory far beyond the cap). Its startup failure must not
 # be mistaken for a finding, so the probe runs with ASAN_OPTIONS cleared - otherwise
 # CI's log_path would capture it as a report.
-# The request is a 300 MB body the config allows (oom.conf): a request line or
-# header that long is refused by the parser after 8 KB, before memory runs out.
 if (ulimit -v 65536; ASAN_OPTIONS= $BIN -t tests/configs/valid/oom.conf) > /dev/null 2>&1; then
 	SOCK_OUT="$(mktemp /tmp/webserv_oom.XXXXXX)"
 	(ulimit -v 65536; exec $BIN tests/configs/valid/oom.conf) > "$SOCK_OUT" 2>&1 &

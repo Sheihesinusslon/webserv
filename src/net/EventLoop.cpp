@@ -208,8 +208,6 @@ const Socket	*EventLoop::listeningSocket(int fd) const
 	return (NULL);
 }
 
-// Both ends of an accepted socket: local from getsockname, falling back to the
-// listener's address; peer from what accept() filled in.
 static Client	clientOf(int fd, const struct sockaddr *peer,
 					const Listener &fallback)
 {
@@ -268,8 +266,8 @@ void	EventLoop::onReadable(Connection &connection)
 	}
 	if (received == 0)
 	{
-		// half-close: the client is done sending but may still read what it
-		// is owed; stop polling for input, it would fire forever
+		// half-close: the client is done sending but still reading, so finish
+		// the response first; stop polling for input, it would fire forever
 		connection.stopReading();
 	}
 	else
@@ -282,10 +280,6 @@ void	EventLoop::onReadable(Connection &connection)
 		closeConnection(connection.fd());
 }
 
-// Move the received bytes into the parser. Once the request is whole, or the
-// parser refused it, the handler answers it. One request at a time: while a
-// response is still being sent, new bytes wait in _in, so responses go out in
-// order and only one is ever buffered.
 void	EventLoop::serveRequest(Connection &connection)
 {
 	HttpRequest			&request = connection.request();
@@ -315,8 +309,6 @@ void	EventLoop::serveRequest(Connection &connection)
 	request.reset();
 }
 
-// From the moment handle() returns CgiPending the loop owns the script: its
-// fds must not leak and the process must be reaped.
 static void	stopCgi(const CgiProcess &cgi)
 {
 	if (cgi.input >= 0)
@@ -334,8 +326,6 @@ void	EventLoop::queueResult(Connection &connection, const HandlerResult &result)
 {
 	if (result.kind == HandlerResult::CgiPending)
 	{
-		// CGI pipes are not in the poll set yet (#18): stop the script and
-		// answer as if it wrote nothing. finishCgi() always returns Respond.
 		stopCgi(result.cgi);
 		queueResult(connection, _handler.finishCgi(connection.request(),
 				connection.client(), "", false));

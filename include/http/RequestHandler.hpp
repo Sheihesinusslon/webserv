@@ -77,8 +77,6 @@ public:
 	// At Complete or Error. An Error request is answered with its errorStatus().
 	HandlerResult	handle(const HttpRequest &request, const Client &client) const;
 
-	// The loop gave up waiting for the rest of the request (REQUEST_TIMEOUT_SEC).
-	// The request may be partial, even without headers. Respond, always close.
 	HandlerResult	timeout(const HttpRequest &request, const Client &client) const;
 
 	// The script of a CgiPending result is over: its stdout reached EOF, or the

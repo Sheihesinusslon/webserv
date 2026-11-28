@@ -70,9 +70,6 @@ bool	Connection::shouldClose() const
 	return (_close);
 }
 
-// Nothing left to send, and nothing more will be answered: either the last
-// response asked to close, or the client stopped sending (half-close) and
-// what it sent is not a request it can still complete.
 bool	Connection::finished() const
 {
 	return (_out.empty() && (_close || _readClosed));
@@ -88,8 +85,6 @@ bool	Connection::idleLongerThan(int seconds) const
 	return (std::time(NULL) - _lastActivity > seconds);
 }
 
-// The request deadline: from the first byte of a request reaching the parser
-// to its answer. Unlike the idle timer it is not reset by new bytes.
 void	Connection::beginRequest()
 {
 	if (_requestStart == 0)

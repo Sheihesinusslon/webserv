@@ -84,8 +84,6 @@ static bool	sendAll(int fd, const std::string &data)
 		== static_cast<ssize_t>(data.size()));
 }
 
-// What the server has sent so far, without waiting: for a connection the
-// server keeps open, where readAll() would block until its receive timeout.
 static std::string	readNow(int fd)
 {
 	std::string	out;
@@ -442,8 +440,8 @@ static void	testRequestDeadline(const Config &config)
 	request = "GET / HTTP/1.1\r\nHost: x\r\nX-Slow: aaaaaaaaaaaaaaaaaaaaaaaa\r\n";
 	for (i = 0; i < request.size() && reply.empty(); i++)
 	{
-		sendAll(client, request.substr(i, 1));	// one byte every 100 ms:
-		usleep(100000);							// the idle timer stays fresh
+		sendAll(client, request.substr(i, 1));
+		usleep(100000);
 		spin(loop, 2);
 		reply = readNow(client);
 	}
