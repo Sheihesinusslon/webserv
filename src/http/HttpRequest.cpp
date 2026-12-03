@@ -1,4 +1,5 @@
 #include "http/HttpRequest.hpp"
+#include "http/HttpUtils.hpp"
 #include "webserv.hpp"
 
 #include <algorithm>
@@ -40,13 +41,6 @@ static bool	hasBadByte(const std::string &s, bool allowTab)
 			return (true);
 	}
 	return (false);
-}
-
-static std::string	toLower(std::string s)
-{
-	for (size_t i = 0; i < s.size(); i++)
-		s[i] = std::tolower(static_cast<unsigned char>(s[i]));
-	return (s);
 }
 
 static std::string	trim(const std::string &s)
