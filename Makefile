@@ -27,7 +27,12 @@ SRC_NET = \
 	net/Socket.cpp
 
 SRC_HTTP = \
+	http/ErrorPage.cpp \
+	http/FileUtils.cpp \
 	http/HttpRequest.cpp \
+	http/HttpResponse.cpp \
+	http/HttpStatus.cpp \
+	http/HttpUtils.cpp \
 	http/RequestHandler.cpp
 
 SRC = \

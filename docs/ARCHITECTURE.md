@@ -9,7 +9,7 @@ the contracts between modules, and how each subject requirement maps to an owner
 |---|---|
 | A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath |
 | B - transport & event loop | **skeleton done** - `Socket`, `Connection`, `EventLoop`; answers a hardcoded `200 OK` until C plugs in. See [NET_MODULE.md](NET_MODULE.md) |
-| C - http & handlers | **in progress** - request parser done (`HttpRequest`, #7); B/C contract (`RequestHandler`, #6) with stub responses; response builder and handlers not started |
+| C - http & handlers | **in progress** - request parser (`HttpRequest`, #7) and response builder with default error pages (`HttpResponse`, #8) done; B/C contract (`RequestHandler`, #6) still answers with stubs that do not use the builder yet; handlers not started |
 | CGI | not started |
 | `www/` content + Python test suite | not started |
 
@@ -35,6 +35,12 @@ build and test with no networking involved at all.
 A second grade-0 rule (§II): the program must never crash, even on out-of-memory.
 Every module owns its failure paths; the event loop catches per client, per iteration,
 and `main` as a last resort (see NET_MODULE.md, *When something throws*).
+
+Regular disk files are the exception. The subject says: "You are not required to use
+poll() (or an equivalent function) for regular disk files; read() and write() on them do
+not require readiness notifications". So C reads error pages (and later static files)
+directly, through `readFile()`, which refuses anything that is not a regular file.
+Sockets and pipes still go through the single `poll()`.
 
 ---
 
@@ -396,17 +402,18 @@ include/
   config/   Config.hpp  ServerConfig.hpp  LocationConfig.hpp  Listener.hpp
             ConfigParser.hpp  ConfigTokenizer.hpp  ConfigDump.hpp     (A)   exists
   net/      Socket.hpp  EventLoop.hpp  Connection.hpp                  (B)   exists
-  http/     HttpRequest.hpp  RequestHandler.hpp                      (C)   exists
-            HttpResponse.hpp  HttpStatus.hpp                        (C)   to write
+  http/     HttpRequest.hpp  RequestHandler.hpp  HttpResponse.hpp    (C)   exists
+            HttpStatus.hpp  ErrorPage.hpp  HttpUtils.hpp  FileUtils.hpp
   cgi/      Cgi.hpp                                                 (B+C) to write
   bonus/    bonus-only headers
 src/
-  config/  net/  main.cpp                                                  exists
-  http/  cgi/                                                              to write
+  config/  net/  http/  main.cpp                                           exists
+  cgi/                                                                     to write
 tests/
   configs/  valid/ and invalid/ fixtures
   unit/     config.cpp  matching.cpp  paths.cpp  loop.cpp
-            http_request.cpp  handler.cpp                  - run by tests/run_tests.sh
+            http_request.cpp  handler.cpp
+            http_response.cpp                              - run by tests/run_tests.sh
 ```
 
 `Listener` lives in `config/`, not `net/`: A produces it, B only consumes it. Keeping it
