@@ -10,27 +10,30 @@ Companion to [CONFIG_MODULE.md](CONFIG_MODULE.md); module boundaries are in
 
 ```
   Socket        one listening door        owns the fd from socket()+bind()+listen()
-  Connection    one connected client      owns the fd from accept(), plus two buffers
+  Connection    one connected client      owns the fd from accept(), its buffers and parser
   EventLoop     the only place that waits owns every Socket and Connection, calls poll()
 ```
 
 ```
   EventLoop
   |
+  +-- _handler      : RequestHandler           answers requests (http module), one for all
   +-- _sockets      : vector<Socket*>          one per Config::listeners() (wildcard-collapsed)
   |                                             127.0.0.1:8080  0.0.0.0:8081  0.0.0.0:8082
-  |
   +-- _connections  : map<fd, Connection*>     grows on accept(), shrinks on close
                          |
-                         +-- _local: Listener  address the client reached (getsockname)
-                         +-- _in   : string    bytes received, not yet a full request
-                         +-- _out  : string    bytes to send, not yet sent
-                         +-- _close: bool      close once _out is drained
-                         +-- _lastActivity     for the idle timeout
+                         +-- _client   who: local and peer address
+                         +-- _request  the HTTP parser for the current request
+                         +-- _in       bytes received, not parsed yet
+                         +-- _out      bytes to send, not sent yet
+                         +-- _close, _readClosed     when to hang up
+                         +-- _lastActivity, _requestStart   the two clocks
 ```
 
 `Config` is read-only input. `Listener` comes from the config module; the net module
-never includes anything else from it.
+never includes anything else from it. The http module is reached through a small
+contract (ARCHITECTURE.md section 4): the loop feeds bytes to the parser and asks the
+handler for an answer. It never reads a header itself.
 
 ---
 
@@ -59,25 +62,17 @@ listener and the reason, main exits 1. Sockets already opened are released.
 ```
   runOnce(timeout)
   |
-  |  1. buildPollSet
-  |       listeners     -> POLLIN
-  |       connections   -> POLLIN unless the client half-closed,
-  |                        and POLLOUT only if _out is not empty
+  |  1. buildPollSet       read on every socket; write only where _out has bytes
   |
-  |  2. poll(fds, count, timeout)           <-- the single poll() in the program
+  |  2. poll()             <-- the single poll() in the program
   |
-  |  3. dispatch, for every fd that poll marked ready
-  |       listener readable   -> accept()  -> new Connection, set O_NONBLOCK,
-  |                              getsockname() -> Connection::local() for matchServer
-  |       connection error    -> close it
-  |       connection readable -> recv() once into _in
-  |                              request complete?  -> fill _out, mark close
-  |                              0 bytes, _out pending? -> half-close: stop
-  |                                 reading, mark close, finish sending
-  |       connection writable -> send() once from _out, erase what went out
-  |                              _out empty and marked close? -> close it
+  |  3. for every fd poll marked ready
+  |       new client       accept() it, remember both addresses
+  |       readable         recv() once -> serve the request
+  |       writable         send() once -> when _out is empty, serve the next request
+  |       error / done     close it
   |
-  |  4. closeIdle  -> drop connections silent for longer than CLIENT_TIMEOUT_SEC
+  |  4. checkTimeouts      too slow to send a request -> 408; silent too long -> close
   |
   v
   run() repeats this until a stop is requested
@@ -93,8 +88,8 @@ does one `recv` or one `send`, then returns to the loop. Nothing ever waits on a
 ```
   poll() is called in exactly one place            grep "poll(" src/  -> 1 hit
   recv/send/accept exist only in net/               nothing else touches a socket
-  errno is never read after recv or send            <= 0 means "close" (0 with a
-                                                    pending response: send it first)
+  errno is never read after recv or send            < 0 means "close"; 0 is a half-close:
+                                                    answer what is owed, then close
   POLLOUT is requested only when there is output    otherwise poll() returns instantly forever
   every fd is O_NONBLOCK                            fcntl(fd, F_SETFL, O_NONBLOCK), the only form allowed
   poll() has a timeout (1 s)                        so idle connections get swept even when nothing happens
@@ -102,16 +97,69 @@ does one `recv` or one `send`, then returns to the loop. Nothing ever waits on a
 
 ---
 
-## Lifetime of one request
+## Serving a request
 
 ```
-  client                          EventLoop                          state
-  ------                          ---------                          -----
-  connect  ------------------->   listener POLLIN -> accept()        _connections += fd
-  "GET / HT" ----------------->   POLLIN -> recv -> _in = "GET / HT"  waiting
-  "TP/1.1\r\n\r\n" ----------->   POLLIN -> recv -> _in complete      _out = response, close=true
-                                  next poll asks POLLOUT
-           <-------------------   POLLOUT -> send -> _out drained     close -> fd removed
+  bytes arrive -> _in -> parser -> request complete? -> handler -> response in _out -> sent
+```
+
+The key points:
+
+- **One request at a time.** While a response is still being sent, new bytes wait in
+  `_in`. The next request is parsed only after the current answer is gone. Answers
+  therefore always come back in the order the requests were sent.
+- **Pipelining works.** If a client sends several requests at once, whatever follows
+  the first request goes back into `_in` and is served next.
+- **The body limit is applied early.** As soon as the headers are in, the loop asks the
+  handler for the location's `client_max_body_size`. A body that is too large gets 413
+  before it is read.
+- **The handler decides keep-alive, the loop obeys.** HTTP/1.1 stays open unless the
+  client says `Connection: close`; HTTP/1.0 closes unless it says `keep-alive`; an
+  invalid request always closes.
+
+**When does a connection close?** When nothing is left to send, and either the last
+answer asked to close or the client has stopped sending (half-close). A client that
+half-closes still gets every answer it is owed first.
+
+**CGI scripts.** For now the loop cannot wait on a script's output: a script the
+handler starts is stopped at once and the client gets an error answer. Nothing leaks
+(fds are closed, the process is reaped). Polling the script's pipes comes later.
+
+---
+
+## Two clocks
+
+| clock | starts | reset by new bytes? | when it runs out |
+|---|---|---|---|
+| **idle timer** (60 s) | at every byte sent or received | yes | close quietly |
+| **request deadline** (30 s) | at the first byte of a request | **no** | answer **408**, then close |
+
+Why two: a client can send one byte every few seconds. Each byte resets the idle timer,
+so on its own that timer would keep the connection open forever. The deadline does not
+care about new bytes: a request that is not complete after 30 s gets 408.
+
+The idle timer handles everything else: a keep-alive connection that goes quiet, or a
+client that stops reading. No request is in progress there, so there is nobody to
+answer and the connection just closes, as nginx does.
+
+The 408 answer itself is written by the http module; the loop never writes HTTP.
+
+---
+
+## Lifetime of a connection
+
+```
+  client                         server
+  ------                         ------
+  connect                  ->    accept
+  "GET /a HT"              ->    parser: not complete yet
+  "TP/1.1 ... \r\n\r\n"    ->    complete -> answer /a
+                           <-    response /a              (stays open: keep-alive)
+  "GET /b ..." "GET /c ... Connection: close"
+                           ->    answer /b; /c waits in _in
+                           <-    response /b
+                                 /b sent -> answer /c
+                           <-    response /c              (asked to close -> closed)
 ```
 
 ---
@@ -128,11 +176,13 @@ does one `recv` or one `send`, then returns to the loop. Nothing ever waits on a
 
 ## When something throws
 
-The only things that throw in the loop are allocations (`bad_alloc`): growing a buffer,
-building the poll set, creating a `Connection`. Three catches, narrow to wide:
+The only things that throw in the loop are allocations (`bad_alloc`): growing a buffer
+or a request body, building the poll set, creating a `Connection`. Three catches,
+narrow to wide:
 
 ```
-  dispatch, per event      the client whose event failed is closed; the others carry on
+  per client               the client that failed is closed; the others carry on
+                           (both when handling its event and when checking its timers)
   run, per iteration       a failed buildPollSet is logged and the loop tries again
   main, last resort        report and exit 1 — never abort(), never a core dump
 ```
@@ -140,34 +190,40 @@ building the poll set, creating a `Connection`. Three catches, narrow to wide:
 `acceptFrom` also guards the gap between `accept()` and the map insert: if allocation
 fails there, the new fd is closed instead of leaked.
 
-Proven by `run_tests.sh`: the server under `ulimit -v 64M`, one client streaming 300 MB
-with no blank line → that client is dropped with `fd N: std::bad_alloc` logged, the
-server stays up and keeps answering. (Skipped under sanitizer builds, which cannot start
-under a memory cap.)
+Proven by `run_tests.sh`: the server runs with a 64 MB memory cap and a client sends a
+300 MB body (`oom.conf` allows bodies that large). That client is dropped with
+`std::bad_alloc` logged; the server stays up and keeps answering others. (Skipped under
+sanitizer builds, which cannot start under a memory cap.)
 
 ---
 
-## What is scaffolding
+## Still to do
 
-```cpp
-  if (connection.inBuffer().find("\r\n\r\n") != std::string::npos)   // <- HttpRequest::feed()
-      connection.outBuffer() = g_helloResponse;                        // <- RequestHandler::handle()
-```
+- **CGI:** wait for a script's output through the same `poll()`, instead of stopping it.
+- **Memory limits:** cap `_in`, and stop reading from a client that sends faster than it
+  reads its answers.
+- **Large responses:** test answers bigger than the socket buffer, sent over many writes.
 
-Two lines in `EventLoop::onReadable`. "Request complete" currently means "saw a blank
-line", and the response is a fixed `200 OK` — that is the seam where the HTTP module
-plugs in. The interface it plugs in with is fixed in ARCHITECTURE.md section 4 (*B to C*):
-for plain requests only these two lines change; a `CgiPending` answer adds pipe fds to
-the poll set and a `CgiProcess` to the `Connection`.
-
-Not yet: keep-alive (every response closes), CGI pipe fds in the poll set, partial-send
-coverage (needs a response larger than the socket buffer).
+The handler behind the loop still returns placeholder answers; the loop does not change
+when the real ones arrive.
 
 ---
 
 ## Testing
 
-`tests/unit/loop.cpp` drives `runOnce()` directly with a real client socket: accept,
-hang-up, a request split into three fragments, six concurrent clients, idle timeout,
-stop. `tests/run_tests.sh` runs the real binary: HTTP over `/dev/tcp`, `SIGINT` -> 0,
-ports released, port conflict -> 1.
+`tests/unit/loop.cpp` drives the loop directly with real client sockets:
+
+- connect, disconnect, a request in pieces, six clients at once, stop
+- keep-alive, three pipelined requests answered in order, HTTP/1.0 with and without
+  keep-alive
+- 400 and 413 close the connection
+- a client sending one byte every 100 ms gets 408
+- a quiet keep-alive connection is closed without an answer
+- half-close after several requests, and after an unfinished one
+
+The clocks are shortened in tests so they run in seconds. The checks look at the
+transport (status line, `Content-Length`, open or closed), not at the page content.
+
+`tests/run_tests.sh` runs the real binary: HTTP over `/dev/tcp`, curl reusing a
+keep-alive connection, 400 without `Host`, `SIGINT` -> 0, ports released, port
+conflict -> 1, out of memory.
