@@ -123,7 +123,10 @@ case "$REPLY" in
 	"HTTP/1.1 200 OK"*) ok "answers HTTP on 8701" ;;
 	*) ko "answers HTTP on 8701" ;;
 esac
-if curl -sv --max-time 3 http://127.0.0.1:8700/ http://127.0.0.1:8700/ 2>&1 | grep -q "Re-using existing connection"; then ok "keep-alive: curl reuses the connection"; else ko "keep-alive: curl reuses the connection"; fi
+# num_connects: new connections each transfer opened. "1 0" = the second reused the first.
+# (Not curl -v's "Re-using existing connection" line: its wording changes between versions.)
+CONNECTS=$(curl -s -o /dev/null -o /dev/null --max-time 3 -w '%{num_connects} ' http://127.0.0.1:8700/ http://127.0.0.1:8700/ 2>/dev/null)
+if [ "$CONNECTS" = "1 0 " ]; then ok "keep-alive: curl reuses the connection"; else ko "keep-alive: curl reuses the connection (num_connects: $CONNECTS)"; fi
 REPLY=$(timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8700; printf "GET / HTTP/1.1\r\n\r\n" >&3; cat <&3' 2>/dev/null)
 case "$REPLY" in
 	"HTTP/1.1 400 Bad Request"*) ok "HTTP/1.1 without Host: 400, then closed" ;;
