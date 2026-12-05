@@ -43,14 +43,6 @@ static bool	hasBadByte(const std::string &s, bool allowTab)
 	return (false);
 }
 
-static std::string	trim(const std::string &s)
-{
-	size_t	begin = s.find_first_not_of(" \t");
-	if (begin == std::string::npos)
-		return ("");
-	return (s.substr(begin, s.find_last_not_of(" \t") - begin + 1));
-}
-
 // "HTTP/" digit "." digit
 static bool	looksLikeVersion(const std::string &v)
 {

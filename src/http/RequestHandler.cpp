@@ -5,14 +5,6 @@
 
 #include <sstream>
 
-static std::string	trim(const std::string &s)
-{
-	size_t	begin = s.find_first_not_of(" \t");
-	if (begin == std::string::npos)
-		return ("");
-	return (s.substr(begin, s.find_last_not_of(" \t") - begin + 1));
-}
-
 // Connection is a comma-separated list of tokens: "keep-alive, Upgrade"
 static bool	hasToken(const std::string &list, const std::string &token)
 {
