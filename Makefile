@@ -26,10 +26,15 @@ SRC_NET = \
 	net/EventLoop.cpp \
 	net/Socket.cpp
 
+SRC_HTTP = \
+	http/HttpRequest.cpp \
+	http/RequestHandler.cpp
+
 SRC = \
 	main.cpp \
 	$(SRC_CONFIG) \
-	$(SRC_NET)
+	$(SRC_NET) \
+	$(SRC_HTTP)
 
 SRC_BONUS = \
 	bonus/bonus.cpp
