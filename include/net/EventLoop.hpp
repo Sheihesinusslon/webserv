@@ -54,6 +54,7 @@ private:
 	RequestHandler					_handler;
 	std::vector<Socket *>			_sockets;
 	std::map<int, Connection *>		_connections;
+	bool							_acceptPaused;
 	int								_idleTimeout;
 	int								_requestTimeout;
 	std::string						_error;

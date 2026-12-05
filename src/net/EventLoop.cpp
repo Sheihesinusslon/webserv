@@ -1,6 +1,7 @@
 #include "net/EventLoop.hpp"
 #include "webserv.hpp"
 
+#include <cerrno>
 #include <csignal>
 #include <exception>
 #include <fcntl.h>
@@ -18,8 +19,8 @@ static void	onSignal(int signum)
 }
 
 EventLoop::EventLoop(const Config &config)
-	: _config(config), _handler(config), _idleTimeout(CLIENT_TIMEOUT_SEC),
-	  _requestTimeout(REQUEST_TIMEOUT_SEC)
+	: _config(config), _handler(config), _acceptPaused(false),
+	  _idleTimeout(CLIENT_TIMEOUT_SEC), _requestTimeout(REQUEST_TIMEOUT_SEC)
 {
 }
 
@@ -117,6 +118,8 @@ bool	EventLoop::runOnce(int timeoutMs)
 		return (stopRequested() ? false : true);
 	if (ready > 0)
 		dispatch(fds);
+	else
+		_acceptPaused = false;
 	checkTimeouts();
 	return (true);
 }
@@ -131,7 +134,7 @@ void	EventLoop::buildPollSet(std::vector<struct pollfd> &fds) const
 	for (i = 0; i < _sockets.size(); i++)
 	{
 		entry.fd = _sockets[i]->fd();
-		entry.events = POLLIN;
+		entry.events = _acceptPaused ? 0 : POLLIN;
 		entry.revents = 0;
 		fds.push_back(entry);
 	}
@@ -230,7 +233,13 @@ void	EventLoop::acceptFrom(const Socket &socket)
 	fd = accept(socket.fd(), reinterpret_cast<struct sockaddr *>(&peer),
 			&peerLength);
 	if (fd < 0)
+	{
+		// Out of fds: the pending client stays in the backlog and the listener
+		// stays readable, so polling it would spin. Wait for a close instead.
+		if (errno == EMFILE || errno == ENFILE)
+			_acceptPaused = true;
 		return ;
+	}
 	if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
 	{
 		::close(fd);
@@ -274,6 +283,11 @@ void	EventLoop::onReadable(Connection &connection)
 	{
 		connection.touch();
 		connection.inBuffer().append(chunk, static_cast<std::size_t>(received));
+		if (connection.inBuffer().size() > MAX_INPUT_BUFFER)
+		{
+			closeConnection(connection.fd());
+			return ;
+		}
 		serveRequest(connection);
 	}
 	if (connection.finished())
@@ -331,27 +345,22 @@ void	EventLoop::queueResult(Connection &connection, const HandlerResult &result)
 				connection.client(), "", false));
 		return ;
 	}
-	connection.outBuffer().append(result.response);
+	connection.queue(result.response);
 	if (result.close)
 		connection.markClose();
 }
 
 void	EventLoop::onWritable(Connection &connection)
 {
-	std::string	&out = connection.outBuffer();
-	ssize_t		sent;
-
-	if (out.empty())
+	if (!connection.wantsWrite())
 		return ;
-	sent = send(connection.fd(), out.data(), out.size(), 0);
-	if (sent <= 0)
+	if (!connection.sendSome())
 	{
 		closeConnection(connection.fd());
 		return ;
 	}
 	connection.touch();
-	out.erase(0, static_cast<std::size_t>(sent));
-	if (out.empty())
+	if (!connection.wantsWrite())
 		serveRequest(connection);	// the next request may already be in _in
 	if (connection.finished())
 		closeConnection(connection.fd());
@@ -366,6 +375,7 @@ void	EventLoop::closeConnection(int fd)
 		return ;
 	delete it->second;
 	_connections.erase(it);
+	_acceptPaused = false;
 }
 
 void	EventLoop::checkTimeouts()

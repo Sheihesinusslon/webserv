@@ -38,4 +38,8 @@
 # define MAX_HEADER_SIZE 8192	/* all header lines together -> 431 */
 # define MAX_CHUNK_LINE 1024	/* chunk-size line (hex + extensions) -> 400 */
 
+/* bytes read but not yet parsed, per client -> close. The parser holds the rest,
+   and back-pressure keeps this under one RECV_CHUNK_SIZE: the cap is a backstop. */
+# define MAX_INPUT_BUFFER (MAX_REQUEST_LINE + MAX_HEADER_SIZE + RECV_CHUNK_SIZE)
+
 #endif

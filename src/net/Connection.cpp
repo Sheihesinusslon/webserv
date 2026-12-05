@@ -1,5 +1,6 @@
 #include "net/Connection.hpp"
 
+#include <sys/socket.h>
 #include <unistd.h>
 
 Connection::Connection(int fd, const Client &client)
@@ -7,6 +8,7 @@ Connection::Connection(int fd, const Client &client)
 	  _client(client),
 	  _in(""),
 	  _out(""),
+	  _sent(0),
 	  _close(false),
 	  _readClosed(false),
 	  _lastActivity(std::time(NULL)),
@@ -40,14 +42,32 @@ std::string	&Connection::inBuffer()
 	return (_in);
 }
 
-std::string	&Connection::outBuffer()
+void	Connection::queue(const std::string &bytes)
 {
-	return (_out);
+	_out.erase(0, _sent);
+	_sent = 0;
+	_out.append(bytes);
+}
+
+bool	Connection::sendSome()
+{
+	ssize_t	sent;
+
+	sent = send(_fd, _out.data() + _sent, _out.size() - _sent, 0);
+	if (sent <= 0)
+		return (false);
+	_sent += static_cast<std::size_t>(sent);
+	if (_sent == _out.size())
+	{
+		_out.clear();
+		_sent = 0;
+	}
+	return (true);
 }
 
 bool	Connection::wantsWrite() const
 {
-	return (!_out.empty());
+	return (_sent < _out.size());
 }
 
 void	Connection::stopReading()
@@ -57,7 +77,7 @@ void	Connection::stopReading()
 
 bool	Connection::wantsRead() const
 {
-	return (!_readClosed);
+	return (!_readClosed && !wantsWrite());
 }
 
 void	Connection::markClose()
@@ -72,7 +92,7 @@ bool	Connection::shouldClose() const
 
 bool	Connection::finished() const
 {
-	return (_out.empty() && (_close || _readClosed));
+	return (!wantsWrite() && (_close || _readClosed));
 }
 
 void	Connection::touch()

@@ -1,6 +1,7 @@
 #ifndef CONNECTION_HPP
 # define CONNECTION_HPP
 
+# include <cstddef>
 # include <ctime>
 # include <string>
 
@@ -17,7 +18,8 @@ public:
 	HttpRequest		&request();
 
 	std::string		&inBuffer();
-	std::string		&outBuffer();
+	void			queue(const std::string &bytes);
+	bool			sendSome();
 	bool			wantsWrite() const;
 
 	void			stopReading();
@@ -43,6 +45,7 @@ private:
 	HttpRequest	_request;
 	std::string	_in;
 	std::string	_out;
+	std::size_t	_sent;
 	bool		_close;
 	bool		_readClosed;
 	std::time_t	_lastActivity;
