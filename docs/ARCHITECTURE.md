@@ -8,7 +8,7 @@ the contracts between modules, and how each subject requirement maps to an owner
 | part | state |
 |---|---|
 | A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath |
-| B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients. Still to do: CGI pipes in `poll()`, memory caps. See [NET_MODULE.md](NET_MODULE.md) |
+| B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion. Still to do: CGI pipes in `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
 | C - http & handlers | **in progress** - request parser (`HttpRequest`, #7) and response builder with default error pages (`HttpResponse`, #8) done; B/C contract (`RequestHandler`, #6) still answers with stubs that do not use the builder yet; handlers not started |
 | CGI | not started |
 | `www/` content + Python test suite | not started |
@@ -258,7 +258,8 @@ if (s == HttpRequest::Complete || s == HttpRequest::Error)
 
 After `Complete`, `feed()` ignores new bytes. Take what followed the request with
 `takeLeftover()` (pipelining), then `reset()` and feed it back for the next request.
-Bytes that arrive while a response or a CGI is still pending stay in B's `_in` until then.
+While a response is still pending B does not read from that client, so new bytes wait
+in the kernel (back-pressure); a pending CGI must count the same way (#18).
 
 #### A request that never finishes
 
@@ -423,7 +424,7 @@ src/
 tests/
   configs/  valid/ and invalid/ fixtures
   unit/     config.cpp  matching.cpp  paths.cpp  listener.cpp  loop.cpp
-            http_request.cpp  handler.cpp
+            connection.cpp  http_request.cpp  handler.cpp
             http_response.cpp                              - run by tests/run_tests.sh
 ```
 

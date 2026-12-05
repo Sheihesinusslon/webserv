@@ -25,7 +25,7 @@ Companion to [CONFIG_MODULE.md](CONFIG_MODULE.md); module boundaries are in
                          +-- _client   who: local and peer address
                          +-- _request  the HTTP parser for the current request
                          +-- _in       bytes received, not parsed yet
-                         +-- _out      bytes to send, not sent yet
+                         +-- _out      bytes to send; _sent: how many already went
                          +-- _close, _readClosed     when to hang up
                          +-- _lastActivity, _requestStart   the two clocks
 ```
@@ -62,7 +62,8 @@ listener and the reason, main exits 1. Sockets already opened are released.
 ```
   runOnce(timeout)
   |
-  |  1. buildPollSet       read on every socket; write only where _out has bytes
+  |  1. buildPollSet       listeners: read (not while out of fds)
+  |                        clients: write while _out has bytes, otherwise read
   |
   |  2. poll()             <-- the single poll() in the program
   |
@@ -91,6 +92,7 @@ does one `recv` or one `send`, then returns to the loop. Nothing ever waits on a
   errno is never read after recv or send            < 0 means "close"; 0 is a half-close:
                                                     answer what is owed, then close
   POLLOUT is requested only when there is output    otherwise poll() returns instantly forever
+  POLLIN is not requested while output is pending   back-pressure, see Limits
   every fd is O_NONBLOCK                            fcntl(fd, F_SETFL, O_NONBLOCK), the only form allowed
   poll() has a timeout (1 s)                        so idle connections get swept even when nothing happens
 ```
@@ -105,9 +107,10 @@ does one `recv` or one `send`, then returns to the loop. Nothing ever waits on a
 
 The key points:
 
-- **One request at a time.** While a response is still being sent, new bytes wait in
-  `_in`. The next request is parsed only after the current answer is gone. Answers
-  therefore always come back in the order the requests were sent.
+- **One request at a time.** While a response is still being sent, the loop does not
+  read from that client at all; new bytes wait in the kernel. The next request is
+  parsed only after the current answer is gone. Answers therefore always come back in
+  the order the requests were sent.
 - **Pipelining works.** If a client sends several requests at once, whatever follows
   the first request goes back into `_in` and is served next.
 - **The body limit is applied early.** As soon as the headers are in, the loop asks the
@@ -197,12 +200,41 @@ sanitizer builds, which cannot start under a memory cap.)
 
 ---
 
+## Limits
+
+What one client can make the server hold, and what happens when the process runs out
+of fds.
+
+```
+  request line, headers    parser: 8 KB each -> 414 / 431, then close
+  body                     parser: client_max_body_size of the location -> 413
+  _in                      at most one recv() (8 KB): see back-pressure below
+                           MAX_INPUT_BUFFER is a backstop -> close
+  _out                     one answer at a time
+```
+
+**Back-pressure.** `Connection::wantsRead()` is false while `_out` holds an answer. A
+client that pipelines requests without reading the answers fills its own socket
+buffers and then blocks; the server's memory stays flat. When the answer is gone the
+loop reads again. A client that never reads at all is closed by the idle timer.
+
+**Large answers.** `sendSome()` sends what fits and moves an offset (`_sent`). The sent
+part is not erased after every write, which would copy the rest of a large answer
+each time.
+
+**Out of fds.** When `accept()` fails with `EMFILE` / `ENFILE`, the client stays in the
+kernel's backlog and the listener stays readable: polling it would return at once,
+forever. So the listeners are left out of the poll set until a connection closes, or
+for one quiet poll timeout (1 s), then `accept()` is tried again. Clients already
+connected are served normally meanwhile. (`errno` is read after `accept()`, which the
+subject allows; never after `recv` / `send`.)
+
+---
+
 ## Still to do
 
 - **CGI:** wait for a script's output through the same `poll()`, instead of stopping it.
-- **Memory limits:** cap `_in`, and stop reading from a client that sends faster than it
-  reads its answers.
-- **Large responses:** test answers bigger than the socket buffer, sent over many writes.
+  A pending script must count as "busy" for back-pressure, as pending output does now.
 
 The handler behind the loop still returns placeholder answers; the loop does not change
 when the real ones arrive.
@@ -220,10 +252,18 @@ when the real ones arrive.
 - a client sending one byte every 100 ms gets 408
 - a quiet keep-alive connection is closed without an answer
 - half-close after several requests, and after an unfinished one
+- a 12 MB upload; pipelining without reading (the client blocks, memory stays flat);
+  an endless header line (dropped, memory flat); out of fds under a lowered
+  `RLIMIT_NOFILE` (no busy loop, served once fds free up); a burst of 200 clients
+  leaving mid-request and mid-response (fd count back to where it was)
+
+`tests/unit/connection.cpp` sends a 12 MB answer through a socket with a 16 KB buffer:
+every byte arrives in order, over hundreds of writes.
 
 The clocks are shortened in tests so they run in seconds. The checks look at the
 transport (status line, `Content-Length`, open or closed), not at the page content.
 
 `tests/run_tests.sh` runs the real binary: HTTP over `/dev/tcp`, curl reusing a
 keep-alive connection, 400 without `Host`, `SIGINT` -> 0, ports released, port
-conflict -> 1, out of memory.
+conflict -> 1, out of memory, out of fds (`ulimit -n 16`, twenty clients: no busy loop,
+answers again afterwards).
