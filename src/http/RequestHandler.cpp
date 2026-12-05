@@ -57,6 +57,7 @@ static std::string	reasonPhrase(int code)
 	{
 		case 200:	return ("OK");
 		case 400:	return ("Bad Request");
+		case 408:	return ("Request Timeout");
 		case 413:	return ("Content Too Large");
 		case 414:	return ("URI Too Long");
 		case 431:	return ("Request Header Fields Too Large");
@@ -129,6 +130,15 @@ HandlerResult	RequestHandler::handle(const HttpRequest &request,
 	if (request.errorStatus() != 0)
 		return (respond(request.errorStatus(), true));
 	return (respond(200, closeAfter(request)));
+}
+
+// Stub
+HandlerResult	RequestHandler::timeout(const HttpRequest &request,
+					const Client &client) const
+{
+	(void)request;
+	(void)client;
+	return (respond(408, true));
 }
 
 // Stub

@@ -4,16 +4,17 @@
 # include <ctime>
 # include <string>
 
-# include "config/Listener.hpp"
+# include "http/RequestHandler.hpp"
 
 class Connection
 {
 public:
-	Connection(int fd, const Listener &local);
+	Connection(int fd, const Client &client);
 	~Connection();
 
 	int				fd() const;
-	const Listener	&local() const;
+	const Client	&client() const;
+	HttpRequest		&request();
 
 	std::string		&inBuffer();
 	std::string		&outBuffer();
@@ -24,21 +25,28 @@ public:
 
 	void			markClose();
 	bool			shouldClose() const;
+	bool			finished() const;
 
 	void			touch();
 	bool			idleLongerThan(int seconds) const;
+
+	void			beginRequest();
+	void			endRequest();
+	bool			requestLongerThan(int seconds) const;
 
 private:
 	Connection(const Connection &other);
 	Connection	&operator=(const Connection &other);
 
 	int			_fd;
-	Listener	_local;
+	Client		_client;
+	HttpRequest	_request;
 	std::string	_in;
 	std::string	_out;
 	bool		_close;
 	bool		_readClosed;
 	std::time_t	_lastActivity;
+	std::time_t	_requestStart;	// 0: no request in progress
 };
 
 #endif
