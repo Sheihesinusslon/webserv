@@ -196,6 +196,37 @@ else
 	echo "SKIP the binary cannot start under ulimit -v (sanitizer build)"
 fi
 
+echo "-- out of fds: stop accepting, keep serving"
+# 16 fds: stdio and two listeners leave about ten for clients. Twenty clients
+# connect at once; the rest wait in the backlog. The server must not spin on its
+# readable listener meanwhile, and must take new clients once fds free up.
+SOCK_OUT="$(mktemp /tmp/webserv_fds.XXXXXX)"
+(ulimit -n 16; exec $BIN tests/configs/valid/bind.conf) > "$SOCK_OUT" 2>&1 &
+SOCK_PID=$!
+sleep 0.3
+timeout 5 bash -c 'for i in $(seq 1 20); do exec {fd}<>/dev/tcp/127.0.0.1/8700 || break; done; sleep 2' 2>/dev/null &
+HOLDERS=$!
+sleep 0.5
+CPU_BEFORE=$(awk '{print $14 + $15}' /proc/$SOCK_PID/stat 2>/dev/null)
+sleep 1
+CPU_AFTER=$(awk '{print $14 + $15}' /proc/$SOCK_PID/stat 2>/dev/null)
+if [ -n "$CPU_BEFORE" ] && [ $((CPU_AFTER - CPU_BEFORE)) -lt 20 ]; then
+	ok "no busy loop while out of fds"
+else
+	ko "no busy loop while out of fds (cpu ticks: $CPU_BEFORE -> $CPU_AFTER)"
+fi
+wait $HOLDERS 2>/dev/null
+sleep 0.3
+REPLY=$(timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8700; printf "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n" >&3; cat <&3' 2>/dev/null)
+case "$REPLY" in
+	"HTTP/1.1 200 OK"*) ok "answers again once fds are free" ;;
+	*) ko "answers again once fds are free" ;;
+esac
+if kill -0 $SOCK_PID 2>/dev/null; then ok "server survives it"; else ko "server survives it"; fi
+kill -INT $SOCK_PID 2>/dev/null
+wait $SOCK_PID 2>/dev/null
+rm -f "$SOCK_OUT"
+
 echo "-- unit tests: config, loop, http"
 UNIT_SRC="src/config/Config.cpp src/config/ConfigParser.cpp \
 	src/config/ConfigTokenizer.cpp src/config/Listener.cpp \

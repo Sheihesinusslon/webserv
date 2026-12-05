@@ -2,12 +2,20 @@
 #include "config/Config.hpp"
 #include "net/EventLoop.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
+#include <cerrno>
+#include <csignal>
+#include <dirent.h>
+#include <fcntl.h>
+#include <fstream>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <netinet/in.h>
+#include <sstream>
 #include <string>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -502,10 +510,258 @@ static void	testHalfClosePipelined(const Config &config)
 	close(client);
 }
 
+// ---- resilience (#16) -------------------------------------------------------
+
+static std::size_t	openFds(void)
+{
+	std::size_t	count;
+	DIR			*dir;
+
+	count = 0;
+	dir = opendir("/proc/self/fd");
+	if (dir == NULL)
+		return (0);
+	while (readdir(dir) != NULL)
+		count++;
+	closedir(dir);
+	return (count);
+}
+
+static std::size_t	residentKb(void)
+{
+	std::ifstream	statm("/proc/self/statm");
+	std::size_t		size;
+	std::size_t		resident;
+
+	if (!(statm >> size >> resident))
+		return (0);
+	return (resident * (sysconf(_SC_PAGESIZE) / 1024));
+}
+
+static double	nowMs(void)
+{
+	struct timeval	now;
+
+	gettimeofday(&now, NULL);
+	return (now.tv_sec * 1000.0 + now.tv_usec / 1000.0);
+}
+
+// Push data from a non-blocking client while the loop runs, the way a real
+// client and server run side by side. Stops when everything is sent, when the
+// server stopped taking bytes for a while, or when send() fails (the server
+// closed), or after 5 s so that a regression fails instead of hanging.
+// Returns the bytes the kernel accepted.
+static std::size_t	pump(EventLoop &loop, int fd, const std::string &block,
+						std::size_t limit, bool &failed)
+{
+	std::size_t	total;
+	double		deadline;
+	int			stalled;
+	ssize_t		n;
+
+	total = 0;
+	stalled = 0;
+	failed = false;
+	deadline = nowMs() + 5000;
+	fcntl(fd, F_SETFL, O_NONBLOCK);
+	while (total < limit && stalled < 200 && nowMs() < deadline)
+	{
+		n = send(fd, block.data(), std::min(block.size(), limit - total),
+				MSG_DONTWAIT | MSG_NOSIGNAL);
+		if (n > 0)
+		{
+			total += static_cast<std::size_t>(n);
+			stalled = 0;
+		}
+		else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+		{
+			failed = true;
+			break ;
+		}
+		else
+			stalled++;
+		loop.runOnce(0);
+	}
+	fcntl(fd, F_SETFL, 0);
+	return (total);
+}
+
+static void	testLargeUpload(const Config &config)
+{
+	EventLoop	loop(config);
+	std::size_t	size;
+	std::size_t	sent;
+	bool		failed;
+	int			client;
+
+	std::cout << "-- 12 MB upload across many reads" << std::endl;
+	loop.open();
+	client = connectTo(8800);
+	spin(loop, 2);
+	size = 12 * 1024 * 1024;
+	std::ostringstream	head;
+	head << "POST /upload HTTP/1.1\r\nHost: x\r\nConnection: close\r\n"
+		<< "Content-Length: " << size << "\r\n\r\n";
+	sendAll(client, head.str());
+	sent = pump(loop, client, std::string(65536, 'u'), size, failed);
+	checkCount("whole body taken", sent, size);
+	for (int i = 0; i < 2000 && loop.connectionCount() > 0; i++)
+		loop.runOnce(10);		// what is still in the socket buffers
+	check("answered 200", hasStatus(readAll(client), "200"));
+	checkCount("then closed", loop.connectionCount(), 0);
+	close(client);
+}
+
+static void	testBackPressure(const Config &config)
+{
+	EventLoop	loop(config);
+	std::string	block;
+	std::size_t	before;
+	std::size_t	sent;
+	bool		failed;
+	int			client;
+
+	std::cout << "-- back-pressure: pipelining without reading the answers"
+		<< std::endl;
+	loop.open();
+	client = connectTo(8800);
+	spin(loop, 2);
+	while (block.size() < 65536)
+		block += "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+	before = residentKb();
+	sent = pump(loop, client, block, 256u * 1024 * 1024, failed);
+	check("the server stops reading (client blocked well before 256 MB)",
+		!failed && sent < 64u * 1024 * 1024);
+	check("server memory stays flat (< 16 MB growth)",
+		residentKb() < before + 16 * 1024);
+	checkCount("the client is kept, it did nothing wrong",
+		loop.connectionCount(), 1);
+	check("its answers are there to read",
+		hasStatus(readNow(client), "200"));
+	close(client);
+	spin(loop, 4);
+	checkCount("closed once the client goes", loop.connectionCount(), 0);
+}
+
+static void	testEndlessHeader(const Config &config)
+{
+	EventLoop	loop(config);
+	std::size_t	before;
+	std::size_t	sent;
+	bool		failed;
+	int			client;
+
+	std::cout << "-- a header that never ends: dropped, memory flat" << std::endl;
+	loop.open();
+	client = connectTo(8800);
+	spin(loop, 2);
+	sendAll(client, "GET / HTTP/1.1\r\nHost: x\r\nX-Endless: ");
+	before = residentKb();
+	sent = pump(loop, client, std::string(65536, 'a'), 1024u * 1024 * 1024,
+			failed);
+	spin(loop, 2);
+	check("dropped long before 1 GB", sent < 64u * 1024 * 1024);
+	check("server memory stays flat (< 16 MB growth)",
+		residentKb() < before + 16 * 1024);
+	checkCount("connection closed", loop.connectionCount(), 0);
+	close(client);
+}
+
+static void	testOutOfFds(const Config &config)
+{
+	EventLoop			loop(config);
+	std::vector<int>	fillers;
+	struct rlimit		saved;
+	struct rlimit		low;
+	std::string			reply;
+	double				start;
+	int					first;
+	int					waiting;
+	int					fd;
+
+	std::cout << "-- out of fds: accept() fails, the server keeps serving"
+		<< std::endl;
+	loop.open();
+	first = connectTo(8800);
+	spin(loop, 2);
+	getrlimit(RLIMIT_NOFILE, &saved);
+	low = saved;
+	low.rlim_cur = openFds() + 16;
+	setrlimit(RLIMIT_NOFILE, &low);
+	while ((fd = dup(0)) >= 0)
+		fillers.push_back(fd);
+	close(fillers.back());
+	fillers.pop_back();
+	waiting = connectTo(8800);		// takes the last fd; the server has none left
+	check("table full, a client waits in the backlog", waiting >= 0);
+	spin(loop, 2);
+	start = nowMs();
+	spin(loop, 4);
+	check("no busy loop on the readable listener (accept retried once per quiet poll)",
+		nowMs() - start >= 90);
+	sendAll(first, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+	spin(loop, 4);
+	check("the client already in is still served",
+		hasStatus(readAll(first), "200"));
+	close(first);
+	spin(loop, 2);
+	checkCount("its fd went to the waiting client", loop.connectionCount(), 1);
+	sendAll(waiting, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+	spin(loop, 4);
+	check("which is served too", hasStatus(readAll(waiting), "200"));
+	close(waiting);
+	for (std::size_t i = 0; i < fillers.size(); i++)
+		close(fillers[i]);
+	setrlimit(RLIMIT_NOFILE, &saved);
+	spin(loop, 2);
+	checkCount("all closed", loop.connectionCount(), 0);
+}
+
+static void	testBurstNoLeaks(const Config &config)
+{
+	EventLoop	loop(config);
+	std::string	flood;
+	std::size_t	before;
+	int			client;
+	int			i;
+
+	std::cout << "-- burst of clients leaving at every stage: no fd leak"
+		<< std::endl;
+	loop.open();
+	before = openFds();
+	while (flood.size() < 200000)
+		flood += "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+	for (i = 0; i < 200; i++)
+	{
+		client = connectTo(i % 2 ? 8800 : 8801);
+		spin(loop, 1);
+		if (i % 4 == 1)
+			sendAll(client, "GET / HT");				// mid-request
+		else if (i % 4 == 2)
+		{
+			fcntl(client, F_SETFL, O_NONBLOCK);		// mid-response: many
+			send(client, flood.data(), flood.size(), MSG_NOSIGNAL);	// answers, none read
+			spin(loop, 3);
+		}
+		else if (i % 4 == 3)
+		{
+			sendAll(client, "GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+			spin(loop, 2);
+			readNow(client);
+		}
+		close(client);
+	}
+	for (i = 0; i < 40 && loop.connectionCount() > 0; i++)
+		loop.runOnce(10);
+	checkCount("every connection closed", loop.connectionCount(), 0);
+	checkCount("fd count back to where it was", openFds(), before);
+}
+
 int	main(void)
 {
 	Config	config;
 
+	signal(SIGPIPE, SIG_IGN);
 	if (!config.load("tests/configs/valid/loop.conf"))
 	{
 		std::cout << "KO   load loop.conf: " << config.error() << std::endl;
@@ -527,6 +783,11 @@ int	main(void)
 	testRequestDeadline(config);
 	testIdleKeepAlive(config);
 	testHalfClosePipelined(config);
+	testLargeUpload(config);
+	testBackPressure(config);
+	testEndlessHeader(config);
+	testOutOfFds(config);
+	testBurstNoLeaks(config);
 	std::cout << "unit passed: " << g_passed << "   failed: " << g_failed
 		<< std::endl;
 	return (g_failed == 0 ? 0 : 1);
