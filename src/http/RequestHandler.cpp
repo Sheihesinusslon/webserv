@@ -1,23 +1,9 @@
 #include "http/RequestHandler.hpp"
+#include "http/HttpStatus.hpp"
+#include "http/HttpUtils.hpp"
 #include "webserv.hpp"
 
-#include <cctype>
 #include <sstream>
-
-static std::string	toLower(std::string s)
-{
-	for (size_t i = 0; i < s.size(); i++)
-		s[i] = std::tolower(static_cast<unsigned char>(s[i]));
-	return (s);
-}
-
-static std::string	trim(const std::string &s)
-{
-	size_t	begin = s.find_first_not_of(" \t");
-	if (begin == std::string::npos)
-		return ("");
-	return (s.substr(begin, s.find_last_not_of(" \t") - begin + 1));
-}
 
 // Connection is a comma-separated list of tokens: "keep-alive, Upgrade"
 static bool	hasToken(const std::string &list, const std::string &token)
@@ -49,23 +35,6 @@ static bool	closeAfter(const HttpRequest &request)
 	if (request.version() == "HTTP/1.1")
 		return (false);
 	return (!hasToken(connection, "keep-alive"));
-}
-
-static std::string	reasonPhrase(int code)
-{
-	switch (code)
-	{
-		case 200:	return ("OK");
-		case 400:	return ("Bad Request");
-		case 413:	return ("Content Too Large");
-		case 414:	return ("URI Too Long");
-		case 431:	return ("Request Header Fields Too Large");
-		case 501:	return ("Not Implemented");
-		case 502:	return ("Bad Gateway");
-		case 504:	return ("Gateway Timeout");
-		case 505:	return ("HTTP Version Not Supported");
-	}
-	return ("Error");
 }
 
 static HandlerResult	respond(int code, bool close)
@@ -129,6 +98,15 @@ HandlerResult	RequestHandler::handle(const HttpRequest &request,
 	if (request.errorStatus() != 0)
 		return (respond(request.errorStatus(), true));
 	return (respond(200, closeAfter(request)));
+}
+
+// Stub
+HandlerResult	RequestHandler::timeout(const HttpRequest &request,
+					const Client &client) const
+{
+	(void)request;
+	(void)client;
+	return (respond(408, true));
 }
 
 // Stub

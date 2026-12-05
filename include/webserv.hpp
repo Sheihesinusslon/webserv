@@ -30,11 +30,16 @@
 
 # define POLL_INTERVAL_MS 1000
 # define CLIENT_TIMEOUT_SEC 60
+# define REQUEST_TIMEOUT_SEC 30	/* request not received in full -> 408 */
 # define RECV_CHUNK_SIZE 8192
 # define CGI_TIMEOUT_SEC 30	/* script still running -> killed, 504 */
 
 # define MAX_REQUEST_LINE 8192	/* longer request line -> 414 */
 # define MAX_HEADER_SIZE 8192	/* all header lines together -> 431 */
 # define MAX_CHUNK_LINE 1024	/* chunk-size line (hex + extensions) -> 400 */
+
+/* bytes read but not yet parsed, per client -> close. The parser holds the rest,
+   and back-pressure keeps this under one RECV_CHUNK_SIZE: the cap is a backstop. */
+# define MAX_INPUT_BUFFER (MAX_REQUEST_LINE + MAX_HEADER_SIZE + RECV_CHUNK_SIZE)
 
 #endif

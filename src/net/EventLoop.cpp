@@ -1,22 +1,16 @@
 #include "net/EventLoop.hpp"
 #include "webserv.hpp"
 
+#include <cerrno>
 #include <csignal>
 #include <exception>
 #include <fcntl.h>
 #include <iostream>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static volatile sig_atomic_t	g_stop = 0;
-
-static const char	*g_helloResponse =
-	"HTTP/1.1 200 OK\r\n"
-	"Content-Type: text/plain\r\n"
-	"Content-Length: 14\r\n"
-	"Connection: close\r\n"
-	"\r\n"
-	"Hello, world!\n";
 
 static void	onSignal(int signum)
 {
@@ -25,7 +19,8 @@ static void	onSignal(int signum)
 }
 
 EventLoop::EventLoop(const Config &config)
-	: _config(config), _idleTimeout(CLIENT_TIMEOUT_SEC)
+	: _config(config), _handler(config), _acceptPaused(false),
+	  _idleTimeout(CLIENT_TIMEOUT_SEC), _requestTimeout(REQUEST_TIMEOUT_SEC)
 {
 }
 
@@ -54,6 +49,11 @@ bool	EventLoop::stopRequested()
 void	EventLoop::setIdleTimeout(int seconds)
 {
 	_idleTimeout = seconds;
+}
+
+void	EventLoop::setRequestTimeout(int seconds)
+{
+	_requestTimeout = seconds;
 }
 
 std::size_t	EventLoop::listenerCount() const
@@ -118,7 +118,9 @@ bool	EventLoop::runOnce(int timeoutMs)
 		return (stopRequested() ? false : true);
 	if (ready > 0)
 		dispatch(fds);
-	closeIdle();
+	else
+		_acceptPaused = false;
+	checkTimeouts();
 	return (true);
 }
 
@@ -132,7 +134,7 @@ void	EventLoop::buildPollSet(std::vector<struct pollfd> &fds) const
 	for (i = 0; i < _sockets.size(); i++)
 	{
 		entry.fd = _sockets[i]->fd();
-		entry.events = POLLIN;
+		entry.events = _acceptPaused ? 0 : POLLIN;
 		entry.revents = 0;
 		fds.push_back(entry);
 	}
@@ -209,23 +211,35 @@ const Socket	*EventLoop::listeningSocket(int fd) const
 	return (NULL);
 }
 
-static Listener	localAddress(int fd, const Listener &fallback)
+static Client	clientOf(int fd, const struct sockaddr *peer,
+					const Listener &fallback)
 {
-	Listener	local;
+	Client	client;
 
-	if (!Listener::fromSocket(fd, local))
-		return (fallback);
-	return (local);
+	if (!Listener::fromSocket(fd, client.local))
+		client.local = fallback;
+	Listener::fromAddress(peer, client.peer);
+	return (client);
 }
 
 void	EventLoop::acceptFrom(const Socket &socket)
 {
-	Connection	*connection;
-	int			fd;
+	struct sockaddr_storage	peer;
+	socklen_t				peerLength;
+	Connection				*connection;
+	int						fd;
 
-	fd = accept(socket.fd(), NULL, NULL);
+	peerLength = sizeof(peer);
+	fd = accept(socket.fd(), reinterpret_cast<struct sockaddr *>(&peer),
+			&peerLength);
 	if (fd < 0)
+	{
+		// Out of fds: the pending client stays in the backlog and the listener
+		// stays readable, so polling it would spin. Wait for a close instead.
+		if (errno == EMFILE || errno == ENFILE)
+			_acceptPaused = true;
 		return ;
+	}
 	if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
 	{
 		::close(fd);
@@ -234,7 +248,9 @@ void	EventLoop::acceptFrom(const Socket &socket)
 	connection = NULL;
 	try
 	{
-		connection = new Connection(fd, localAddress(fd, socket.listener()));
+		connection = new Connection(fd, clientOf(fd,
+					reinterpret_cast<struct sockaddr *>(&peer),
+					socket.listener()));
 		_connections[fd] = connection;
 	}
 	catch (const std::exception &)
@@ -252,45 +268,101 @@ void	EventLoop::onReadable(Connection &connection)
 	ssize_t	received;
 
 	received = recv(connection.fd(), chunk, sizeof(chunk), 0);
-	if (received == 0 && connection.wantsWrite())
+	if (received < 0)
+	{
+		closeConnection(connection.fd());
+		return ;
+	}
+	if (received == 0)
 	{
 		// half-close: the client is done sending but still reading, so finish
 		// the response first; stop polling for input, it would fire forever
 		connection.stopReading();
-		connection.markClose();
-		return ;
 	}
-	if (received <= 0)
+	else
 	{
+		connection.touch();
+		connection.inBuffer().append(chunk, static_cast<std::size_t>(received));
+		if (connection.inBuffer().size() > MAX_INPUT_BUFFER)
+		{
+			closeConnection(connection.fd());
+			return ;
+		}
+		serveRequest(connection);
+	}
+	if (connection.finished())
 		closeConnection(connection.fd());
+}
+
+void	EventLoop::serveRequest(Connection &connection)
+{
+	HttpRequest			&request = connection.request();
+	std::string			&in = connection.inBuffer();
+	HttpRequest::State	state;
+
+	if (connection.shouldClose())
+	{
+		in.clear();		// the last response is already decided
 		return ;
 	}
-	connection.touch();
-	connection.inBuffer().append(chunk, static_cast<std::size_t>(received));
-	if (connection.inBuffer().find("\r\n\r\n") != std::string::npos)
+	if (connection.wantsWrite() || in.empty())
+		return ;
+	connection.beginRequest();
+	state = request.feed(in.data(), in.size());
+	in.clear();
+	if (state == HttpRequest::HeadersDone)
 	{
-		connection.outBuffer() = g_helloResponse;
-		connection.inBuffer().clear();
-		connection.markClose();
+		request.setMaxBodySize(_handler.bodyLimit(request, connection.client()));
+		state = request.feed(NULL, 0);
 	}
+	if (state == HttpRequest::Incomplete)
+		return ;
+	queueResult(connection, _handler.handle(request, connection.client()));
+	connection.endRequest();
+	in = request.takeLeftover();	// the start of a pipelined next request
+	request.reset();
+}
+
+static void	stopCgi(const CgiProcess &cgi)
+{
+	if (cgi.input >= 0)
+		::close(cgi.input);
+	if (cgi.output >= 0)
+		::close(cgi.output);
+	if (cgi.pid > 0)
+	{
+		kill(cgi.pid, SIGKILL);
+		waitpid(cgi.pid, NULL, 0);
+	}
+}
+
+void	EventLoop::queueResult(Connection &connection, const HandlerResult &result)
+{
+	if (result.kind == HandlerResult::CgiPending)
+	{
+		stopCgi(result.cgi);
+		queueResult(connection, _handler.finishCgi(connection.request(),
+				connection.client(), "", false));
+		return ;
+	}
+	connection.queue(result.response);
+	if (result.close)
+		connection.markClose();
 }
 
 void	EventLoop::onWritable(Connection &connection)
 {
-	std::string	&out = connection.outBuffer();
-	ssize_t		sent;
-
-	if (out.empty())
+	if (!connection.wantsWrite())
 		return ;
-	sent = send(connection.fd(), out.data(), out.size(), 0);
-	if (sent <= 0)
+	if (!connection.sendSome())
 	{
 		closeConnection(connection.fd());
 		return ;
 	}
 	connection.touch();
-	out.erase(0, static_cast<std::size_t>(sent));
-	if (out.empty() && connection.shouldClose())
+	if (!connection.wantsWrite())
+		serveRequest(connection);	// the next request may already be in _in
+	if (connection.finished())
 		closeConnection(connection.fd());
 }
 
@@ -303,22 +375,50 @@ void	EventLoop::closeConnection(int fd)
 		return ;
 	delete it->second;
 	_connections.erase(it);
+	_acceptPaused = false;
 }
 
-void	EventLoop::closeIdle()
+void	EventLoop::checkTimeouts()
 {
 	std::map<int, Connection *>::iterator	it;
 	std::map<int, Connection *>::iterator	next;
+	int										fd;
 
 	it = _connections.begin();
 	while (it != _connections.end())
 	{
 		next = it;
 		++next;
-		if (it->second->idleLongerThan(_idleTimeout))
-			closeConnection(it->first);
+		fd = it->first;
+		try
+		{
+			checkTimeout(*it->second);
+		}
+		catch (const std::exception &e)
+		{
+			closeConnection(fd);
+			std::cerr << WEBSERV_NAME << ": fd " << fd << ": " << e.what()
+				<< std::endl;
+		}
 		it = next;
 	}
+}
+
+// Two clocks. A request not received in full within the deadline is answered
+// 408 and the connection closes once that is sent - this also catches a client
+// trickling one byte at a time, which keeps the idle timer fresh. A connection
+// silent for longer than the idle timeout, with no request in progress (between
+// keep-alive requests, or a stalled reader), is closed without an answer.
+void	EventLoop::checkTimeout(Connection &connection)
+{
+	if (connection.requestLongerThan(_requestTimeout))
+	{
+		connection.endRequest();
+		queueResult(connection,
+			_handler.timeout(connection.request(), connection.client()));
+	}
+	else if (connection.idleLongerThan(_idleTimeout))
+		closeConnection(connection.fd());
 }
 
 void	EventLoop::closeAll()

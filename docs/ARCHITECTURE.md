@@ -8,7 +8,7 @@ the contracts between modules, and how each subject requirement maps to an owner
 | part | state |
 |---|---|
 | A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath |
-| B - transport & event loop | **skeleton done** - `Socket`, `Connection`, `EventLoop`; answers a hardcoded `200 OK` until C plugs in. See [NET_MODULE.md](NET_MODULE.md) |
+| B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion. Still to do: CGI pipes in `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
 | C - http & handlers | **in progress** - request parser (`HttpRequest`, #7) and response builder with default error pages (`HttpResponse`, #8) done; B/C contract (`RequestHandler`, #6) still answers with stubs that do not use the builder yet; handlers not started |
 | CGI | not started |
 | `www/` content + Python test suite | not started |
@@ -193,7 +193,7 @@ config can never take the process down.
 
 A listener maps to a **list** of candidate server blocks, not one: several `server`
 blocks may share a `host:port`. B binds the keys; C resolves the value list per request
-once the `Host` header is parsed. `local` is `Connection::local()`, the address the
+once the `Host` header is parsed. `local` is `Connection::client().local`, the address the
 client actually reached (`getsockname`), not the socket's config address.
 
 ### B to C
@@ -208,6 +208,7 @@ void                HttpRequest::setMaxBodySize(size_t limit);
 // handler: one per process, built from the Config, keeps no per-request state
 size_t         RequestHandler::bodyLimit(const HttpRequest &, const Client &) const;
 HandlerResult  RequestHandler::handle(const HttpRequest &, const Client &) const;
+HandlerResult  RequestHandler::timeout(const HttpRequest &, const Client &) const;
 HandlerResult  RequestHandler::finishCgi(const HttpRequest &, const Client &,
                                          const std::string &output, bool timedOut) const;
 ```
@@ -217,7 +218,7 @@ HandlerResult  RequestHandler::finishCgi(const HttpRequest &, const Client &,
 | input | what it is |
 |---|---|
 | `HttpRequest` | the connection's parser, fed with the bytes B received |
-| `Client::local` | `Connection::local()`, the address the client reached (`getsockname`): `matchServer`, CGI `SERVER_*` |
+| `Client::local` | the address the client reached (`getsockname`): `matchServer`, CGI `SERVER_*` |
 | `Client::peer` | the address the client came from (`accept`): CGI `REMOTE_ADDR` |
 | `Config` | given once, to the `RequestHandler` constructor |
 
@@ -257,7 +258,17 @@ if (s == HttpRequest::Complete || s == HttpRequest::Error)
 
 After `Complete`, `feed()` ignores new bytes. Take what followed the request with
 `takeLeftover()` (pipelining), then `reset()` and feed it back for the next request.
-Bytes that arrive while a response or a CGI is still pending stay in B's `_in` until then.
+While a response is still pending B does not read from that client, so new bytes wait
+in the kernel (back-pressure); a pending CGI must count the same way (#18).
+
+#### A request that never finishes
+
+If a request is not complete within 30 s (`REQUEST_TIMEOUT_SEC`), B calls `timeout()`
+and sends what it returns: a **408**, then the connection closes. This also catches a
+client that sends one byte at a time.
+
+Note for C: the request may be only half received, possibly without headers, so
+`timeout()` cannot count on `Host` to choose an error page.
 
 #### CGI: the pending answer
 
@@ -288,10 +299,10 @@ The loop needs a pipe fd -> `Connection` lookup to dispatch pipe events. While a
 pending, `_out` is empty but the connection is not idle: a half-close must keep it, as it
 does for pending output.
 
-Wiring this into the loop is #15 (requests) and #18 (CGI pipes); starting the script and
-parsing its output is #17. Today `EventLoop::onReadable` still uses two placeholder lines
-in place of `feed()` and `handle()` (see NET_MODULE.md), and `handle()` / `finishCgi()`
-answer with built-in stub responses until #8 and #10 land.
+**Today:** requests are served through the loop (NET_MODULE.md, *Serving a request*), but
+CGI pipes are not polled yet. If `handle()` starts a script, B stops it right away,
+cleans up, and sends `finishCgi()`'s answer, so nothing leaks. `handle()`, `timeout()`
+and `finishCgi()` still return placeholder answers that do not use `HttpResponse` yet.
 
 ---
 
@@ -311,7 +322,8 @@ answer with built-in stub responses until #8 and #10 land.
 8. **C** — serialize status line, headers, and body into one buffer.
 9. **B** — `poll()` reports the client is writable; `send()` part of the buffer.
    Repeat until drained.
-10. **B** — keep the connection alive or close it; reset state either way.
+10. **B** — keep the connection open or close it, as C decided; if the client already
+    sent the next request, serve it.
 
 At no point does C call `recv`, `send`, or `poll`. At no point does B inspect a header.
 
@@ -411,8 +423,8 @@ src/
   cgi/                                                                     to write
 tests/
   configs/  valid/ and invalid/ fixtures
-  unit/     config.cpp  matching.cpp  paths.cpp  loop.cpp
-            http_request.cpp  handler.cpp
+  unit/     config.cpp  matching.cpp  paths.cpp  listener.cpp  loop.cpp
+            connection.cpp  http_request.cpp  handler.cpp
             http_response.cpp                              - run by tests/run_tests.sh
 ```
 
