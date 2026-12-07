@@ -22,6 +22,7 @@ SRC_CONFIG = \
 	config/ServerConfig.cpp
 
 SRC_NET = \
+	net/CgiProcess.cpp \
 	net/Connection.cpp \
 	net/EventLoop.cpp \
 	net/Socket.cpp

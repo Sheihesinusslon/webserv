@@ -70,6 +70,10 @@ RequestHandler::RequestHandler(const Config &config) : _config(config)
 {
 }
 
+RequestHandler::~RequestHandler()
+{
+}
+
 size_t	RequestHandler::bodyLimit(const HttpRequest &request,
 			const Client &client) const
 {

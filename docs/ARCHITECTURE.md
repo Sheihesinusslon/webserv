@@ -8,9 +8,9 @@ the contracts between modules, and how each subject requirement maps to an owner
 | part | state |
 |---|---|
 | A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath |
-| B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion. Still to do: CGI pipes in `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
+| B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion, CGI jobs run through the same `poll()` (#18). See [NET_MODULE.md](NET_MODULE.md) |
 | C - http & handlers | **in progress** - request parser (`HttpRequest`, #7) and response builder with default error pages (`HttpResponse`, #8) done; B/C contract (`RequestHandler`, #6) still answers with stubs that do not use the builder yet; handlers not started |
-| CGI | **contract done** - C describes the script as a `CgiJob`, B runs it (section 4). Environment and output parsing (#17) and the process in the loop (#18) not started |
+| CGI | **B side done** - C describes the script as a `CgiJob`, B runs it (section 4); the loop is tested with stand-in jobs (#18). Environment, output parsing and the wiring in `handle()` (#17) not started |
 | `www/` content + Python test suite | not started |
 
 ---
@@ -260,7 +260,7 @@ if (s == HttpRequest::Complete || s == HttpRequest::Error)
 After `Complete`, `feed()` ignores new bytes. Take what followed the request with
 `takeLeftover()` (pipelining), then `reset()` and feed it back for the next request.
 While a response is still pending B does not read from that client, so new bytes wait
-in the kernel (back-pressure); a pending CGI must count the same way (#18).
+in the kernel (back-pressure); a running CGI counts the same way.
 
 #### A request that never finishes
 
@@ -304,10 +304,12 @@ enum CgiOutcome { CgiExited, CgiCrashed, CgiTimedOut, CgiNotStarted };
                     output POLLIN  -> read into a buffer on the Connection until read() <= 0;
                                       POLLHUP may come with data still unread: keep reading
   B  EOF            close output, waitpid(WNOHANG)         -> finishCgi(.., output, CgiExited)
-                    died from a signal B did not send      -> finishCgi(.., output, CgiCrashed) 502
+                    already dead from a signal B did not send -> finishCgi(.., output, CgiCrashed) 502
                     still running: answer now, reap it later (killed at CGI_TIMEOUT_SEC)
   B  timeout        CGI_TIMEOUT_SEC: kill + waitpid        -> finishCgi(.., output, CgiTimedOut) 504
   B  client gone    kill + waitpid, close both fds         -> finishCgi is not called
+                    (seen when poll() reports an error or hang-up on the socket;
+                    a client that only sends FIN is noticed when the answer is sent)
   C  finishCgi()    CgiExited: parse the CGI headers and body (502 if they are invalid)
 ```
 
@@ -327,13 +329,17 @@ the loop, though, so it closes **every fd the loop knows**: its listeners, its
 connections and their pipes. The disk files C reads are closed before `handle()`
 returns, so that list is complete.
 
-What this means for a `Connection`: besides its socket it may now hold a running
-script (pid, both fds), how much of the body went into the script's stdin, the output
-read so far and when the script started. The request must stay alive until
-`finishCgi()` - it is not `reset()` right after `handle()` as it is for a direct answer.
-The loop needs a pipe fd -> `Connection` lookup to dispatch pipe events. While a CGI is
-pending, `_out` is empty but the connection is not idle: it counts as busy for
-back-pressure, and a half-close must keep it, as it does for pending output.
+**`CgiCrashed` is best effort.** A script's stdout reaches EOF while the script is still
+exiting, so at that moment `waitpid(WNOHANG)` often still says "running". A death by
+signal is reported only when it is already visible; otherwise the outcome is
+`CgiExited` and the output decides - a script that dies mid-answer leaves output C
+rejects (502), one that dies after a complete answer is served, as nginx does.
+
+How B does it (details in NET_MODULE.md, *Running a CGI script*): a `Connection` owns
+the running script (`CgiProcess`: pid, both pipes, the output so far, its clock), and
+the request stays alive until `finishCgi()`. While a script runs, `_out` is empty but
+the connection is not idle: it counts as busy for back-pressure and a half-close keeps
+it, as for pending output.
 
 **Inputs from routing.** To build the job, C needs what routing (#10) works out: the
 interpreter (`cgi_ext`), the script's filesystem path (`resolvePath()`), `SCRIPT_NAME`
@@ -341,11 +347,10 @@ and `PATH_INFO` (where the script ends in the URL), and the query string, still
 encoded. They are gathered in one struct, `CgiTarget` (#17), so `handle()` fills it once
 the request is routed and the environment builder never depends on how routing works.
 
-**Today:** requests are served through the loop (NET_MODULE.md, *Serving a request*), but
-the loop does not run scripts yet: a `CgiPending` is answered at once with
-`finishCgi(.., CgiNotStarted)`. Nothing returns `CgiPending` yet either. `handle()`,
-`timeout()` and `finishCgi()` still return placeholder answers that do not use
-`HttpResponse` yet.
+**Today:** the loop runs any `CgiPending` it gets, but the real `handle()` returns none
+yet (#17), so CGI is exercised only by the loop's tests, through a stand-in handler -
+`RequestHandler`'s methods are virtual for that. `handle()`, `timeout()` and
+`finishCgi()` still return placeholder answers that do not use `HttpResponse` yet.
 
 ---
 
@@ -460,7 +465,7 @@ include/
   http/     HttpRequest.hpp  RequestHandler.hpp  HttpResponse.hpp    (C)   exists
             HttpStatus.hpp  ErrorPage.hpp  HttpUtils.hpp  FileUtils.hpp
             Cgi.hpp        CgiTarget, environment, output parsing    (C)   to write, #17
-  net/      CgiProcess.hpp running a CgiJob: pipes, fork, kill, reap (B)   to write, #18
+  net/      CgiProcess.hpp running a CgiJob: pipes, fork, kill, reap (B)   exists
   bonus/    bonus-only headers
 src/
   config/  net/  http/  main.cpp                                           exists

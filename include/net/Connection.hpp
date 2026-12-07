@@ -6,6 +6,7 @@
 # include <string>
 
 # include "http/RequestHandler.hpp"
+# include "net/CgiProcess.hpp"
 
 class Connection
 {
@@ -36,6 +37,13 @@ public:
 	void			endRequest();
 	bool			requestLongerThan(int seconds) const;
 
+	// A running script, owned by the connection until released. While it runs
+	// the connection is busy: no reading (back-pressure), no closing on a
+	// half-close or the idle timer.
+	void			setCgi(CgiProcess *cgi);
+	CgiProcess		*cgi() const;
+	CgiProcess		*releaseCgi();
+
 private:
 	Connection(const Connection &other);
 	Connection	&operator=(const Connection &other);
@@ -50,6 +58,7 @@ private:
 	bool		_readClosed;
 	std::time_t	_lastActivity;
 	std::time_t	_requestStart;	// 0: no request in progress
+	CgiProcess	*_cgi;			// NULL: no script running
 };
 
 #endif

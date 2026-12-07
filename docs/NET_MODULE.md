@@ -6,11 +6,12 @@ Companion to [CONFIG_MODULE.md](CONFIG_MODULE.md); module boundaries are in
 
 ---
 
-## The three classes
+## The classes
 
 ```
   Socket        one listening door        owns the fd from socket()+bind()+listen()
   Connection    one connected client      owns the fd from accept(), its buffers and parser
+  CgiProcess    one running CGI script    owns its pid and the server's ends of its two pipes
   EventLoop     the only place that waits owns every Socket and Connection, calls poll()
 ```
 
@@ -21,13 +22,16 @@ Companion to [CONFIG_MODULE.md](CONFIG_MODULE.md); module boundaries are in
   +-- _sockets      : vector<Socket*>          one per Config::listeners() (wildcard-collapsed)
   |                                             127.0.0.1:8080  0.0.0.0:8081  0.0.0.0:8082
   +-- _connections  : map<fd, Connection*>     grows on accept(), shrinks on close
-                         |
-                         +-- _client   who: local and peer address
-                         +-- _request  the HTTP parser for the current request
-                         +-- _in       bytes received, not parsed yet
-                         +-- _out      bytes to send; _sent: how many already went
-                         +-- _close, _readClosed     when to hang up
-                         +-- _lastActivity, _requestStart   the two clocks
+  |                      |
+  |                      +-- _client   who: local and peer address
+  |                      +-- _request  the HTTP parser for the current request
+  |                      +-- _in       bytes received, not parsed yet
+  |                      +-- _out      bytes to send; _sent: how many already went
+  |                      +-- _close, _readClosed     when to hang up
+  |                      +-- _lastActivity, _requestStart   the two clocks
+  |                      +-- _cgi      the running script, if any (CgiProcess*)
+  +-- _orphans      : vector<CgiProcess*>      answered scripts still to be reaped
+  +-- _owners       : vector<PollOwner>        what each poll entry belongs to
 ```
 
 `Config` is read-only input. `Listener` comes from the config module; the net module
@@ -64,6 +68,7 @@ listener and the reason, main exits 1. Sockets already opened are released.
   |
   |  1. buildPollSet       listeners: read (not while out of fds)
   |                        clients: write while _out has bytes, otherwise read
+  |                        CGI pipes: script's stdin for write, its stdout for read
   |
   |  2. poll()             <-- the single poll() in the program
   |
@@ -72,8 +77,10 @@ listener and the reason, main exits 1. Sockets already opened are released.
   |       readable         recv() once -> serve the request
   |       writable         send() once -> when _out is empty, serve the next request
   |       error / done     close it
+  |       CGI pipe         write() or read() once; stdout at EOF -> answer
   |
-  |  4. checkTimeouts      too slow to send a request -> 408; silent too long -> close
+  |  4. checkTimeouts      too slow to send a request -> 408; silent too long -> close;
+  |                        script too slow -> killed, 504; reap answered scripts
   |
   v
   run() repeats this until a stop is requested
@@ -91,6 +98,7 @@ does one `recv` or one `send`, then returns to the loop. Nothing ever waits on a
   recv/send/accept exist only in net/               nothing else touches a socket
   errno is never read after recv or send            < 0 means "close"; 0 is a half-close:
                                                     answer what is owed, then close
+  ... nor after read or write on a CGI pipe         <= 0 means that pipe is done: close it
   POLLOUT is requested only when there is output    otherwise poll() returns instantly forever
   POLLIN is not requested while output is pending   back-pressure, see Limits
   every fd is O_NONBLOCK                            fcntl(fd, F_SETFL, O_NONBLOCK), the only form allowed
@@ -126,8 +134,59 @@ half-closes still gets every answer it is owed first.
 
 **CGI scripts.** The handler never starts a script: it returns a `CgiJob` (argv, env,
 working directory - plain data) and the loop runs it, so every pipe and pid is owned by
-the loop alone (ARCHITECTURE.md section 4). For now the loop does not run jobs yet: it
-answers at once with `finishCgi(.., CgiNotStarted)`, a 500.
+the loop alone (ARCHITECTURE.md section 4). Next section.
+
+---
+
+## Running a CGI script
+
+```
+  handler: CgiPending{job}
+        |
+  startCgi       new CgiProcess (owned by the Connection) -> start():
+                 pipe x2, O_NONBLOCK on the server's ends, fork
+                   child: dup2 onto 0/1, close every fd of knownFds(), SIGPIPE default,
+                          chdir, execve - or std::exit(1) with no output
+                 failed -> finishCgi(CgiNotStarted); no body -> stdin closed at once
+        |
+  poll           script's stdin  POLLOUT -> writeSome(): next part of the body; closed
+                                            after the last byte, or when write() fails
+                                            (the script stopped reading)
+                 script's stdout POLLIN  -> readSome(): append to the output
+        |
+  endCgi         stdout read() <= 0, or the CGI clock ran out
+                 -> waitpid(WNOHANG) -> finishCgi(output, outcome) -> _out
+                 -> the request is reset only now; a pipelined next request follows
+```
+
+**Which script an event is for.** Each pipe entry in the poll set carries the client's
+fd and the script's id (`PollOwner`). An event is applied only if that client still
+runs that very script. Without the id, a pipe closed earlier in the same pass could
+have its number reused by a new script's `pipe()`, and the stale event would hit the
+new pipe.
+
+**Pipes are not sockets.** When the script exits, its stdout reports `POLLHUP`, maybe
+with data still unread; its stdin reports `POLLERR` once the script stops reading. So
+any event on a pipe means "try once": `read()` or `write()` says what happened.
+
+**Scripts that outlive their answer.** stdout reaches EOF while the script is still
+exiting, or a script may close stdout and keep running. Either way the client is
+answered at EOF and the script moves to `_orphans`; `checkTimeouts` reaps it, or kills
+it at the CGI timeout. No zombie lives longer than one loop pass after exiting.
+
+**What the child keeps.** Only stdin, stdout (the pipes) and stderr (the server's
+log). Close-on-exec is not possible under the subject's `fcntl` rule, so the child
+closes every fd the loop knows: listeners, clients, other scripts' pipes.
+
+**Busy, not idle.** While a script runs, the connection reads nothing (back-pressure),
+a half-close keeps it, and the idle timer does not apply: the CGI clock does.
+
+**The client leaves.** Closing the connection deletes its `CgiProcess`, whose
+destructor kills the script, reaps it and closes both pipes - the same path covers an
+exception and shutdown. `poll()` reports a reset or hang-up even on a socket polled for
+nothing, so a client that resets is noticed at once. A client that only half-closes
+(FIN) cannot be told from one waiting for its answer; it is noticed when the answer is
+sent, at the latest at the CGI timeout.
 
 ---
 
@@ -137,6 +196,7 @@ answers at once with `finishCgi(.., CgiNotStarted)`, a 500.
 |---|---|---|---|
 | **idle timer** (60 s) | at every byte sent or received | yes | close quietly |
 | **request deadline** (30 s) | at the first byte of a request | **no** | answer **408**, then close |
+| **CGI clock** (30 s) | when a script starts | **no** | kill it, answer **504** |
 
 Why two: a client can send one byte every few seconds. Each byte resets the idle timer,
 so on its own that timer would keep the connection open forever. The deadline does not
@@ -172,7 +232,8 @@ The 408 answer itself is written by the http module; the loop never writes HTTP.
 
 ```
   SIGINT / SIGTERM  ->  handler sets a flag  ->  run() notices after the current poll()
-                    ->  closeAll(): every Connection, then every Socket  ->  exit 0
+                    ->  closeAll(): every Connection (and its script: killed, reaped),
+                        every answered script still running, then every Socket  ->  exit 0
   SIGPIPE           ->  ignored: a client vanishing mid-send must not kill the process
 ```
 
@@ -192,7 +253,10 @@ narrow to wide:
 ```
 
 `acceptFrom` also guards the gap between `accept()` and the map insert: if allocation
-fails there, the new fd is closed instead of leaked.
+fails there, the new fd is closed instead of leaked. A script is owned by its
+`Connection` from the moment it exists, so closing a failed client also kills and
+reaps its script. In the CGI child nothing allocates: `argv` / `envp` are built before
+`fork`.
 
 Proven by `run_tests.sh`: the server runs with a 64 MB memory cap and a client sends a
 300 MB body (`oom.conf` allows bodies that large). That client is dropped with
@@ -234,13 +298,8 @@ subject allows; never after `recv` / `send`.)
 
 ## Still to do
 
-- **CGI (#18):** run a `CgiJob` - `pipe`, `fork`, child setup, `execve` - and move its
-  stdin and stdout through the same `poll()`; kill on timeout or client loss, always
-  `waitpid`. A pending script must count as "busy" for back-pressure, as pending output
-  does now, and the request must live until `finishCgi()`.
-
-The handler behind the loop still returns placeholder answers; the loop does not change
-when the real ones arrive.
+The handler behind the loop still returns placeholder answers, and never a CGI job
+(#17); the loop does not change when the real ones arrive.
 
 ---
 
@@ -259,6 +318,18 @@ when the real ones arrive.
   an endless header line (dropped, memory flat); out of fds under a lowered
   `RLIMIT_NOFILE` (no busy loop, served once fds free up); a burst of 200 clients
   leaving mid-request and mid-response (fd count back to where it was)
+- CGI, through a stand-in handler that turns `/cgi/<name>` into a hand-made job
+  (`/bin/cat`, `sleep`, `sh -c ...`) and echoes the outcome and the output: body in and
+  out, no body, working directory, environment, missing interpreter, no argv, killed by
+  a signal, no server socket in the child (`/proc/$$/fd`), a script that never reads
+  its body, pipelined requests after scripts, 2 MB echoed in order, an endless script
+  -> timed out while another client is served, a script that closes stdout and keeps
+  running (answered at once, reaped at the timeout), 20 clients resetting mid-script
+  (no child left, fd count back), shutdown with a script running (no child left)
+
+The test's own client sockets are close-on-exec: client and server share one process
+there, and a script would otherwise inherit the client ends, which no server could
+close.
 
 `tests/unit/connection.cpp` sends a 12 MB answer through a socket with a 16 KB buffer:
 every byte arrives in order, over hundreds of writes.

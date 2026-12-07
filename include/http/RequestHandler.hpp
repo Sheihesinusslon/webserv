@@ -44,7 +44,8 @@ struct Client
 */
 struct CgiJob
 {
-	std::vector<std::string>	argv;	// { interpreter, script path }
+	std::vector<std::string>	argv;	// { interpreter, script path }: absolute,
+										// or relative to dir (the child chdirs first)
 	std::vector<std::string>	env;	// "NAME=value", RFC 3875
 	std::string					dir;	// the child chdirs here before execve
 };
@@ -74,23 +75,26 @@ struct HandlerResult
 	CgiJob		cgi;		// CgiPending
 };
 
+// Virtual so that the loop's tests can stand in for the real handler.
 class RequestHandler
 {
 public:
 	explicit RequestHandler(const Config &config);
+	virtual ~RequestHandler();
 
 	// At HeadersDone: the client_max_body_size of the location the request goes to.
-	size_t			bodyLimit(const HttpRequest &request, const Client &client) const;
+	virtual size_t			bodyLimit(const HttpRequest &request, const Client &client) const;
 
 	// At Complete or Error. An Error request is answered with its errorStatus().
-	HandlerResult	handle(const HttpRequest &request, const Client &client) const;
+	virtual HandlerResult	handle(const HttpRequest &request, const Client &client) const;
 
-	HandlerResult	timeout(const HttpRequest &request, const Client &client) const;
+	virtual HandlerResult	timeout(const HttpRequest &request, const Client &client) const;
 
 	// The job of a CgiPending result is over. output is everything the script
 	// wrote to stdout (so far, if it was killed). Always returns Respond.
-	HandlerResult	finishCgi(const HttpRequest &request, const Client &client,
-						const std::string &output, CgiOutcome outcome) const;
+	virtual HandlerResult	finishCgi(const HttpRequest &request,
+								const Client &client, const std::string &output,
+								CgiOutcome outcome) const;
 
 private:
 	const Config	&_config;

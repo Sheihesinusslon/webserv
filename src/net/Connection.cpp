@@ -12,12 +12,14 @@ Connection::Connection(int fd, const Client &client)
 	  _close(false),
 	  _readClosed(false),
 	  _lastActivity(std::time(NULL)),
-	  _requestStart(0)
+	  _requestStart(0),
+	  _cgi(NULL)
 {
 }
 
 Connection::~Connection()
 {
+	delete _cgi;	// kills and reaps the script, closes its pipes
 	if (_fd >= 0)
 		::close(_fd);
 }
@@ -77,7 +79,7 @@ void	Connection::stopReading()
 
 bool	Connection::wantsRead() const
 {
-	return (!_readClosed && !wantsWrite());
+	return (!_readClosed && !wantsWrite() && _cgi == NULL);
 }
 
 void	Connection::markClose()
@@ -92,7 +94,7 @@ bool	Connection::shouldClose() const
 
 bool	Connection::finished() const
 {
-	return (!wantsWrite() && (_close || _readClosed));
+	return (!wantsWrite() && _cgi == NULL && (_close || _readClosed));
 }
 
 void	Connection::touch()
@@ -119,4 +121,24 @@ void	Connection::endRequest()
 bool	Connection::requestLongerThan(int seconds) const
 {
 	return (_requestStart != 0 && std::time(NULL) - _requestStart > seconds);
+}
+
+void	Connection::setCgi(CgiProcess *cgi)
+{
+	delete _cgi;
+	_cgi = cgi;
+}
+
+CgiProcess	*Connection::cgi() const
+{
+	return (_cgi);
+}
+
+CgiProcess	*Connection::releaseCgi()
+{
+	CgiProcess	*cgi;
+
+	cgi = _cgi;
+	_cgi = NULL;
+	return (cgi);
 }

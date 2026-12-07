@@ -1,6 +1,7 @@
 #include "webserv.hpp"
 #include "config/Config.hpp"
 #include "net/EventLoop.hpp"
+#include "http/RequestHandler.hpp"
 
 #include <algorithm>
 #include <arpa/inet.h>
@@ -18,6 +19,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
@@ -45,13 +47,32 @@ static void	checkCount(const std::string &name, std::size_t got, std::size_t wan
 	}
 }
 
+static void	checkEqual(const std::string &name, const std::string &got,
+				const std::string &want)
+{
+	if (got == want)
+	{
+		std::cout << "OK   " << name << std::endl;
+		g_passed++;
+	}
+	else
+	{
+		std::cout << "KO   " << name << " (want \"" << want << "\", got \""
+			<< got.substr(0, 200) << "\")" << std::endl;
+		g_failed++;
+	}
+}
+
 static int	connectTo(int port)
 {
 	struct sockaddr_in	addr;
 	struct timeval		timeout;
 	int					fd;
 
-	fd = socket(AF_INET, SOCK_STREAM, 0);
+	// Close-on-exec: the test is client and server in one process, so a CGI
+	// child would otherwise inherit these client ends, which the server does
+	// not know and cannot close (a real client lives in another process).
+	fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (fd < 0)
 		return (-1);
 	timeout.tv_sec = 2;
@@ -757,6 +778,347 @@ static void	testBurstNoLeaks(const Config &config)
 	checkCount("fd count back to where it was", openFds(), before);
 }
 
+
+// ---- CGI in the loop (#18) -------------------------------------------------
+
+// Stands in for the HTTP side (#17): /cgi/<name> becomes a hand-made job, and
+// the answer echoes the outcome and the script's output, so these tests check
+// the loop alone - pipes, processes, clocks - not CGI parsing.
+class CgiTestHandler : public RequestHandler
+{
+public:
+	explicit CgiTestHandler(const Config &config) : RequestHandler(config)
+	{
+	}
+
+	virtual HandlerResult	handle(const HttpRequest &request,
+								const Client &client) const
+	{
+		HandlerResult		result;
+		std::size_t			at;
+		std::string			name;
+		std::vector<std::string>	&argv = result.cgi.argv;
+
+		at = request.target().find("/cgi/");
+		if (request.errorStatus() != 0 || at == std::string::npos)
+			return (RequestHandler::handle(request, client));
+		name = request.target().substr(at + 5);
+		result.kind = HandlerResult::CgiPending;
+		result.cgi.dir = "/";
+		if (name == "cat")
+			argv.push_back("/bin/cat");
+		else if (name == "sleep")
+		{
+			argv.push_back("/bin/sleep");
+			argv.push_back("30");
+		}
+		else if (name == "crash")
+			shell(argv, "(sleep 0.3) & kill -KILL $$");	// stdout held past death
+		else if (name == "missing")
+			argv.push_back("/nonexistent/interpreter");
+		else if (name == "fds")
+			shell(argv, "ls -l /proc/$$/fd");
+		else if (name == "pwd")
+		{
+			argv.push_back("/bin/pwd");
+			result.cgi.dir = "/tmp";
+		}
+		else if (name == "env")
+		{
+			argv.push_back("/usr/bin/env");
+			result.cgi.env.push_back("FOO=bar");
+		}
+		else if (name == "noread")
+			shell(argv, "echo early");
+		else if (name == "detach")
+			shell(argv, "echo hi; exec >&-; sleep 30");
+		return (result);	// "empty": no argv, cannot start
+	}
+
+	virtual HandlerResult	finishCgi(const HttpRequest &request,
+								const Client &client, const std::string &output,
+								CgiOutcome outcome) const
+	{
+		static const char	*names[] = {"exited", "crashed", "timed-out",
+								"not-started"};
+		HandlerResult		result;
+		std::ostringstream	out;
+		std::string			body;
+
+		(void)request;
+		(void)client;
+		body = std::string(names[outcome]) + "\n" + output;
+		out << "HTTP/1.1 200 OK\r\nContent-Length: " << body.size()
+			<< "\r\n\r\n" << body;
+		result.response = out.str();
+		result.close = false;
+		return (result);
+	}
+
+private:
+	static void	shell(std::vector<std::string> &argv, const std::string &script)
+	{
+		argv.push_back("/bin/sh");
+		argv.push_back("-c");
+		argv.push_back(script);
+	}
+};
+
+static std::string	bodyOf(const std::string &response)
+{
+	std::size_t	end;
+
+	end = response.find("\r\n\r\n");
+	return (end == std::string::npos ? "" : response.substr(end + 4));
+}
+
+// Run the loop until one whole response arrived on fd, or ms passed.
+static std::string	awaitResponse(EventLoop &loop, int fd, double ms)
+{
+	std::vector<std::string>	responses;
+	std::string					stream;
+	double						deadline;
+
+	deadline = nowMs() + ms;
+	while (nowMs() < deadline)
+	{
+		loop.runOnce(10);
+		stream += readNow(fd);
+		responses = splitResponses(stream);
+		if (!responses.empty())
+			return (responses[0]);
+	}
+	return ("");
+}
+
+// Run the loop until no child of this process is left, zombie or running.
+static bool	noChildrenWithin(EventLoop &loop, double ms)
+{
+	double	deadline;
+
+	deadline = nowMs() + ms;
+	while (nowMs() < deadline)
+	{
+		if (waitpid(-1, NULL, WNOHANG) < 0)		// ECHILD: none at all
+			return (true);
+		loop.runOnce(10);
+	}
+	return (false);
+}
+
+static std::string	cgiGet(EventLoop &loop, int client, const std::string &name)
+{
+	sendAll(client, "GET /cgi/" + name + " HTTP/1.1\r\nHost: x\r\n\r\n");
+	return (bodyOf(awaitResponse(loop, client, 3000)));
+}
+
+static void	testCgiBasics(const Config &config)
+{
+	CgiTestHandler	handler(config);
+	EventLoop		loop(config, handler);
+	std::string		body;
+	int				client;
+
+	std::cout << "-- CGI: run, stdin, stdout, dir, env, failures" << std::endl;
+	loop.open();
+	client = connectTo(8800);
+	spin(loop, 1);
+	sendAll(client, "POST /cgi/cat HTTP/1.1\r\nHost: x\r\n"
+		"Content-Length: 5\r\n\r\nhello");
+	checkEqual("body through stdin and back", bodyOf(awaitResponse(loop, client,
+		3000)), "exited\nhello");
+	checkEqual("no body: stdin closed at once", cgiGet(loop, client, "cat"),
+		"exited\n");
+	checkEqual("runs in its dir", cgiGet(loop, client, "pwd"), "exited\n/tmp\n");
+	checkEqual("gets its env, and only that", cgiGet(loop, client, "env"),
+		"exited\nFOO=bar\n");
+	checkEqual("interpreter missing: exits with no output",
+		cgiGet(loop, client, "missing"), "exited\n");
+	checkEqual("no argv: not started", cgiGet(loop, client, "empty"),
+		"not-started\n");
+	checkEqual("killed by a signal: crashed", cgiGet(loop, client, "crash"),
+		"crashed\n");
+	body = cgiGet(loop, client, "fds");
+	check("holds no server socket", body.find("exited") == 0
+		&& body.find("socket:") == std::string::npos);
+	sendAll(client, "POST /cgi/noread HTTP/1.1\r\nHost: x\r\nContent-Length: "
+		"200000\r\n\r\n" + std::string(200000, 'x'));
+	checkEqual("script that never reads its body still answers",
+		bodyOf(awaitResponse(loop, client, 3000)), "exited\nearly\n");
+	checkEqual("same connection still served", cgiGet(loop, client, "cat"),
+		"exited\n");
+	check("every script reaped", noChildrenWithin(loop, 2000));
+	checkCount("one connection", loop.connectionCount(), 1);
+	close(client);
+}
+
+static void	testCgiPipelined(const Config &config)
+{
+	CgiTestHandler				handler(config);
+	EventLoop					loop(config, handler);
+	std::vector<std::string>	responses;
+	std::string					stream;
+	int							client;
+	int							i;
+
+	std::cout << "-- CGI: pipelined after a script, answered in order"
+		<< std::endl;
+	loop.open();
+	client = connectTo(8800);
+	spin(loop, 1);
+	sendAll(client, "POST /cgi/cat HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n"
+		"\r\none" "GET /cgi/pwd HTTP/1.1\r\nHost: x\r\n\r\n"
+		"GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+	for (i = 0; i < 300 && responses.size() < 3; i++)
+	{
+		loop.runOnce(10);
+		stream += readNow(client);
+		responses = splitResponses(stream);
+	}
+	checkCount("three answers", responses.size(), 3);
+	check("first the script with the body", responses.size() > 0
+		&& bodyOf(responses[0]) == "exited\none");
+	check("then the second script", responses.size() > 1
+		&& bodyOf(responses[1]) == "exited\n/tmp\n");
+	check("then the plain request", responses.size() > 2
+		&& bodyOf(responses[2]).find("exited") == std::string::npos);
+	close(client);
+	noChildrenWithin(loop, 2000);
+}
+
+static void	testCgiLargeBody(const Config &config)
+{
+	CgiTestHandler	handler(config);
+	EventLoop		loop(config, handler);
+	std::string		block;
+	std::string		body;
+	std::size_t		size;
+	bool			failed;
+	int				client;
+	int				i;
+
+	std::cout << "-- CGI: 2 MB through stdin and back (pipe holds 64 KB)"
+		<< std::endl;
+	loop.open();
+	client = connectTo(8800);
+	spin(loop, 1);
+	for (i = 0; i < 65536; i++)
+		block += static_cast<char>('a' + i % 26);
+	size = 32 * block.size();
+	std::ostringstream	head;
+	head << "POST /upload/cgi/cat HTTP/1.1\r\nHost: x\r\nContent-Length: " << size
+		<< "\r\n\r\n";
+	sendAll(client, head.str());
+	checkCount("whole body taken", pump(loop, client, block, size, failed), size);
+	body = bodyOf(awaitResponse(loop, client, 5000));
+	checkCount("whole body echoed", body.size(), size + 7);
+	for (i = 0; i < 32 && body.compare(7 + i * block.size(), block.size(),
+			block) == 0; i++)
+		;
+	checkCount("in order", i, 32);
+	close(client);
+	noChildrenWithin(loop, 2000);
+}
+
+static void	testCgiTimeout(const Config &config)
+{
+	CgiTestHandler	handler(config);
+	EventLoop		loop(config, handler);
+	int				slow;
+	int				other;
+	double			start;
+
+	std::cout << "-- CGI: an endless script times out, others still served"
+		<< std::endl;
+	loop.setCgiTimeout(1);
+	loop.open();
+	slow = connectTo(8800);
+	other = connectTo(8800);
+	spin(loop, 1);
+	start = nowMs();
+	sendAll(slow, "GET /cgi/sleep HTTP/1.1\r\nHost: x\r\n\r\n");
+	spin(loop, 2);
+	sendAll(other, "GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+	check("other client answered meanwhile",
+		hasStatus(awaitResponse(loop, other, 500), "200"));
+	checkEqual("script killed: timed out", bodyOf(awaitResponse(loop, slow,
+		4000)), "timed-out\n");
+	check("after the timeout, not before", nowMs() - start > 1000);
+	check("reaped", noChildrenWithin(loop, 1000));
+	checkEqual("connection still usable", cgiGet(loop, slow, "cat"), "exited\n");
+	close(slow);
+	close(other);
+	noChildrenWithin(loop, 2000);
+}
+
+static void	testCgiDetached(const Config &config)
+{
+	CgiTestHandler	handler(config);
+	EventLoop		loop(config, handler);
+	int				client;
+	double			start;
+
+	std::cout << "-- CGI: a script that closes stdout and keeps running"
+		<< std::endl;
+	loop.setCgiTimeout(1);
+	loop.open();
+	client = connectTo(8800);
+	spin(loop, 1);
+	start = nowMs();
+	checkEqual("answered at EOF", cgiGet(loop, client, "detach"), "exited\nhi\n");
+	check("without waiting for it to end", nowMs() - start < 900);
+	check("killed and reaped at the timeout", noChildrenWithin(loop, 3000));
+	close(client);
+}
+
+static void	testCgiClientGone(const Config &config)
+{
+	CgiTestHandler	handler(config);
+	EventLoop		loop(config, handler);
+	struct linger	reset;
+	std::size_t		before;
+	int				client;
+	int				i;
+
+	std::cout << "-- CGI: clients leaving mid-script" << std::endl;
+	loop.open();
+	before = openFds();
+	reset.l_onoff = 1;
+	reset.l_linger = 0;
+	for (i = 0; i < 20; i++)
+	{
+		client = connectTo(8800);
+		spin(loop, 1);
+		sendAll(client, i % 2 ? "GET /cgi/sleep HTTP/1.1\r\nHost: x\r\n\r\n"
+			: "POST /cgi/cat HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\npartialxx");
+		spin(loop, 2);
+		setsockopt(client, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset));
+		close(client);		// RST: the loop sees POLLERR / POLLHUP at once
+	}
+	check("every script killed and reaped", noChildrenWithin(loop, 2000));
+	checkCount("every connection closed", loop.connectionCount(), 0);
+	checkCount("fd count back to where it was", openFds(), before);
+}
+
+static void	testCgiShutdown(const Config &config)
+{
+	CgiTestHandler	handler(config);
+	int				client;
+
+	std::cout << "-- CGI: shutdown with scripts running" << std::endl;
+	{
+		EventLoop	loop(config, handler);
+
+		loop.open();
+		client = connectTo(8800);
+		spin(loop, 1);
+		sendAll(client, "GET /cgi/sleep HTTP/1.1\r\nHost: x\r\n\r\n");
+		spin(loop, 2);
+	}
+	check("no child left once the loop is gone", waitpid(-1, NULL, WNOHANG) < 0);
+	close(client);
+}
+
 int	main(void)
 {
 	Config	config;
@@ -788,6 +1150,13 @@ int	main(void)
 	testEndlessHeader(config);
 	testOutOfFds(config);
 	testBurstNoLeaks(config);
+	testCgiBasics(config);
+	testCgiPipelined(config);
+	testCgiLargeBody(config);
+	testCgiTimeout(config);
+	testCgiDetached(config);
+	testCgiClientGone(config);
+	testCgiShutdown(config);
 	std::cout << "unit passed: " << g_passed << "   failed: " << g_failed
 		<< std::endl;
 	return (g_failed == 0 ? 0 : 1);
