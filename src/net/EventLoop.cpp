@@ -7,7 +7,6 @@
 #include <fcntl.h>
 #include <iostream>
 #include <sys/socket.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 static volatile sig_atomic_t	g_stop = 0;
@@ -323,26 +322,13 @@ void	EventLoop::serveRequest(Connection &connection)
 	request.reset();
 }
 
-static void	stopCgi(const CgiProcess &cgi)
-{
-	if (cgi.input >= 0)
-		::close(cgi.input);
-	if (cgi.output >= 0)
-		::close(cgi.output);
-	if (cgi.pid > 0)
-	{
-		kill(cgi.pid, SIGKILL);
-		waitpid(cgi.pid, NULL, 0);
-	}
-}
-
 void	EventLoop::queueResult(Connection &connection, const HandlerResult &result)
 {
 	if (result.kind == HandlerResult::CgiPending)
 	{
-		stopCgi(result.cgi);
+		// Not run yet (#18): answer as if the script could not start.
 		queueResult(connection, _handler.finishCgi(connection.request(),
-				connection.client(), "", false));
+				connection.client(), "", CgiNotStarted));
 		return ;
 	}
 	connection.queue(result.response);

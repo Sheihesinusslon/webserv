@@ -124,9 +124,10 @@ The key points:
 answer asked to close or the client has stopped sending (half-close). A client that
 half-closes still gets every answer it is owed first.
 
-**CGI scripts.** For now the loop cannot wait on a script's output: a script the
-handler starts is stopped at once and the client gets an error answer. Nothing leaks
-(fds are closed, the process is reaped). Polling the script's pipes comes later.
+**CGI scripts.** The handler never starts a script: it returns a `CgiJob` (argv, env,
+working directory - plain data) and the loop runs it, so every pipe and pid is owned by
+the loop alone (ARCHITECTURE.md section 4). For now the loop does not run jobs yet: it
+answers at once with `finishCgi(.., CgiNotStarted)`, a 500.
 
 ---
 
@@ -233,8 +234,10 @@ subject allows; never after `recv` / `send`.)
 
 ## Still to do
 
-- **CGI:** wait for a script's output through the same `poll()`, instead of stopping it.
-  A pending script must count as "busy" for back-pressure, as pending output does now.
+- **CGI (#18):** run a `CgiJob` - `pipe`, `fork`, child setup, `execve` - and move its
+  stdin and stdout through the same `poll()`; kill on timeout or client loss, always
+  `waitpid`. A pending script must count as "busy" for back-pressure, as pending output
+  does now, and the request must live until `finishCgi()`.
 
 The handler behind the loop still returns placeholder answers; the loop does not change
 when the real ones arrive.

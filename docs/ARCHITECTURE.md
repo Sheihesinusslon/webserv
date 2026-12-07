@@ -10,7 +10,7 @@ the contracts between modules, and how each subject requirement maps to an owner
 | A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath |
 | B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion. Still to do: CGI pipes in `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
 | C - http & handlers | **in progress** - request parser (`HttpRequest`, #7) and response builder with default error pages (`HttpResponse`, #8) done; B/C contract (`RequestHandler`, #6) still answers with stubs that do not use the builder yet; handlers not started |
-| CGI | not started |
+| CGI | **contract done** - C describes the script as a `CgiJob`, B runs it (section 4). Environment and output parsing (#17) and the process in the loop (#18) not started |
 | `www/` content + Python test suite | not started |
 
 ---
@@ -124,7 +124,7 @@ Owns every file descriptor in the process.
 | Partial reads and partial writes | |
 | Client disconnects, idle timeouts, fd exhaustion | |
 | Signals: clean exit on `SIGINT`/`SIGTERM`, `SIGPIPE` ignored | |
-| Registering CGI pipe fds into the *same* poll set | Building the CGI process or env |
+| Running a CGI job: `pipe`, `fork`, `execve`, its pipes in the *same* poll set, kill, `waitpid` | Which script runs, its environment, its output |
 
 - **Input:** the listener list from A.
 - **Output:** complete request byte buffers to C; drains C's response buffers back out.
@@ -145,6 +145,7 @@ Owns the protocol and the decision of what to do with a request.
 | GET, static files, MIME types, autoindex listing | |
 | POST uploads (`multipart/form-data`), DELETE, redirects | |
 | URI normalisation *before* matching (see section 6) | |
+| CGI: which script, its environment (`CgiJob`), parsing its output | Pipes, processes (B runs the job) |
 
 - **Input:** a byte buffer plus the resolved `ServerConfig` / `LocationConfig`.
 - **Output:** a fully serialized response buffer.
@@ -210,7 +211,7 @@ size_t         RequestHandler::bodyLimit(const HttpRequest &, const Client &) co
 HandlerResult  RequestHandler::handle(const HttpRequest &, const Client &) const;
 HandlerResult  RequestHandler::timeout(const HttpRequest &, const Client &) const;
 HandlerResult  RequestHandler::finishCgi(const HttpRequest &, const Client &,
-                                         const std::string &output, bool timedOut) const;
+                                         const std::string &output, CgiOutcome) const;
 ```
 
 **What B passes in**
@@ -227,7 +228,7 @@ HandlerResult  RequestHandler::finishCgi(const HttpRequest &, const Client &,
 | `kind` | fields | B does |
 |---|---|---|
 | `Respond` | `response`: status line, headers and body, serialized; `close`: close once sent | append `response` to `_out`; if `close`, `markClose()`; otherwise keep the connection for the next request |
-| `CgiPending` | `cgi`: `pid`, `input` (script's stdin, `-1` if no body), `output` (script's stdout) | poll the pipes, then call `finishCgi()`, which always returns `Respond` |
+| `CgiPending` | `cgi`: a `CgiJob` - `argv`, `env`, `dir` (plain data, no fd) | run the job, poll its pipes, then call `finishCgi()`, which always returns `Respond` |
 
 `response` is plain bytes, not an `HttpResponse`: C serializes with
 `HttpResponse::buffer()` and B never needs the type. `close` is C's decision because it
@@ -275,34 +276,62 @@ Note for C: the request may be only half received, possibly without headers, so
 For a static file, `handle()` builds the whole response and returns it. For CGI it
 cannot: the script runs as a separate process and its output arrives later, through a
 pipe. Waiting for it inside `handle()` would block the server, which is forbidden. So
-`handle()` starts the script and returns `CgiPending`; B moves the bytes; `finishCgi()`
-turns the script's output into the response.
+`handle()` only *describes* the script and returns `CgiPending`; B runs it and moves the
+bytes; `finishCgi()` turns the script's output into the response.
+
+```cpp
+struct CgiJob                   // plain data: no fd, no pid
+{
+    std::vector<std::string> argv;  // { interpreter, script path }
+    std::vector<std::string> env;   // "NAME=value", RFC 3875
+    std::string              dir;   // the child chdirs here before execve
+};                                  // stdin is request.body(), already de-chunked
+
+enum CgiOutcome { CgiExited, CgiCrashed, CgiTimedOut, CgiNotStarted };
+```
 
 ```
-  C  handle()       pipe + fork + execve, both fds O_NONBLOCK | FD_CLOEXEC,
-                    child's ends closed                  -> CgiPending{pid, input, output}
+  C  handle()       checks the script is a regular file (404 / 403 otherwise),
+                    builds argv + env                      -> CgiPending{job}
+  B  start          pipe + fork; parent ends O_NONBLOCK | FD_CLOEXEC
+                    pipe or fork failed                    -> finishCgi(.., "", CgiNotStarted)  500
+  B  child          dup2 the pipes onto 0 and 1, close every other fd, SIGPIPE back
+                    to SIG_DFL, chdir(dir), execve; on failure _exit(1) with no
+                    output, which C answers 502
   B  same poll()    input  POLLOUT -> write request.body(), close input after the last byte
                     output POLLIN  -> read into a buffer on the Connection until read() <= 0
-  B  EOF            close output, waitpid(pid)           -> finishCgi(request, client, output, false)
-  B  timeout        CGI_TIMEOUT_SEC: kill + waitpid      -> finishCgi(request, client, output, true)
-  B  client gone    kill + waitpid, close both fds       -> finishCgi is not called
-  C  finishCgi()    parse the CGI headers and body       -> Respond (504 timed out, 502 bad output)
+  B  EOF            close output, waitpid                  -> finishCgi(.., output, CgiExited)
+                    died from a signal B did not send      -> finishCgi(.., output, CgiCrashed) 502
+  B  timeout        CGI_TIMEOUT_SEC: kill + waitpid        -> finishCgi(.., output, CgiTimedOut) 504
+  B  client gone    kill + waitpid, close both fds         -> finishCgi is not called
+  C  finishCgi()    CgiExited: parse the CGI headers and body (502 if they are invalid)
 ```
 
-From the moment `handle()` returns `CgiPending`, B owns the pid and both fds: it closes
-them and reaps the process on every path, so there are no leaks and no zombies. C touches
-no fd after that.
+Each fd and the pid have **one owner from creation to close: B**. C makes no syscall
+except reading the disk, so `handle()` can be unit-tested by checking the job it returns,
+and every grade-0 rule (`poll`, `fcntl`, no `errno` after I/O) lives in `src/net/`.
+B executes the job without reading it: it never interprets `env`, as it never reads a
+header. The exit code does not matter; the output decides, as in nginx.
 
-What this means for a `Connection`: besides its socket it may now hold a `CgiProcess`, how
-much of the body went into `input`, the output read so far and when the script started.
+What this means for a `Connection`: besides its socket it may now hold a running
+script (pid, both fds), how much of the body went into the script's stdin, the output
+read so far and when the script started. The request must stay alive until
+`finishCgi()` - it is not `reset()` right after `handle()` as it is for a direct answer.
 The loop needs a pipe fd -> `Connection` lookup to dispatch pipe events. While a CGI is
-pending, `_out` is empty but the connection is not idle: a half-close must keep it, as it
-does for pending output.
+pending, `_out` is empty but the connection is not idle: it counts as busy for
+back-pressure, and a half-close must keep it, as it does for pending output.
+
+**Inputs from routing.** To build the job, C needs what routing (#10) works out: the
+interpreter (`cgi_ext`), the script's filesystem path (`resolvePath()`), `SCRIPT_NAME`
+and `PATH_INFO` (where the script ends in the URL), and the query string, still
+encoded. They are gathered in one struct, `CgiTarget` (#17), so `handle()` fills it once
+the request is routed and the environment builder never depends on how routing works.
 
 **Today:** requests are served through the loop (NET_MODULE.md, *Serving a request*), but
-CGI pipes are not polled yet. If `handle()` starts a script, B stops it right away,
-cleans up, and sends `finishCgi()`'s answer, so nothing leaks. `handle()`, `timeout()`
-and `finishCgi()` still return placeholder answers that do not use `HttpResponse` yet.
+the loop does not run scripts yet: a `CgiPending` is answered at once with
+`finishCgi(.., CgiNotStarted)`. Nothing returns `CgiPending` yet either. `handle()`,
+`timeout()` and `finishCgi()` still return placeholder answers that do not use
+`HttpResponse` yet.
 
 ---
 
@@ -416,11 +445,11 @@ include/
   net/      Socket.hpp  EventLoop.hpp  Connection.hpp                  (B)   exists
   http/     HttpRequest.hpp  RequestHandler.hpp  HttpResponse.hpp    (C)   exists
             HttpStatus.hpp  ErrorPage.hpp  HttpUtils.hpp  FileUtils.hpp
-  cgi/      Cgi.hpp                                                 (B+C) to write
+            Cgi.hpp        CgiTarget, environment, output parsing    (C)   to write, #17
+  net/      CgiProcess.hpp running a CgiJob: pipes, fork, kill, reap (B)   to write, #18
   bonus/    bonus-only headers
 src/
   config/  net/  http/  main.cpp                                           exists
-  cgi/                                                                     to write
 tests/
   configs/  valid/ and invalid/ fixtures
   unit/     config.cpp  matching.cpp  paths.cpp  listener.cpp  loop.cpp
@@ -466,7 +495,7 @@ SRC        = main.cpp $(SRC_CONFIG) $(SRC_NET) $(SRC_HTTP)
 | Directory listing on/off (IV.3) | A defines, C generates |
 | Default file for a directory (IV.3) | A defines, C resolves |
 | Upload authorisation and storage location (IV.3) | A defines, C stores |
-| CGI by file extension (IV.3) | A defines, C + B execute |
+| CGI by file extension (IV.3) | A defines, C describes the job, B runs it |
 | Single `poll()`, non-blocking, no `errno` after I/O (IV.1) | **B alone** |
 | Never hang indefinitely (IV.1) | B |
 | Handle client disconnections (IV.1) | B |

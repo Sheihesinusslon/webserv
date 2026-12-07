@@ -3,7 +3,7 @@
 
 # include <cstddef>
 # include <string>
-# include <sys/types.h>
+# include <vector>
 
 # include "config/Config.hpp"
 # include "config/Listener.hpp"
@@ -26,7 +26,7 @@
 **   if (s == HttpRequest::Complete || s == HttpRequest::Error)
 **       result = handler.handle(request, client);
 **   // result.kind == Respond    -> queue result.response
-**   // result.kind == CgiPending -> poll result.cgi, then finishCgi()
+**   // result.kind == CgiPending -> run result.cgi, poll it, then finishCgi()
 */
 
 // Who is talking to us. Both ends come from the accepted socket.
@@ -37,17 +37,25 @@ struct Client
 };
 
 /*
-** A CGI script the handler has started. From the moment handle() returns it,
-** the loop owns all three: it polls the fds, closes them, and reaps the pid.
-** Both fds are already O_NONBLOCK and FD_CLOEXEC.
+** A CGI script to run, as plain data. The handler decides what runs; the loop
+** runs it: pipe, fork, execve, polling the pipes, kill, waitpid. No fd or pid
+** ever crosses the boundary, so each has one owner from creation to close.
+** The script's stdin is request.body(), already de-chunked by the parser.
 */
-struct CgiProcess
+struct CgiJob
 {
-	CgiProcess();
+	std::vector<std::string>	argv;	// { interpreter, script path }
+	std::vector<std::string>	env;	// "NAME=value", RFC 3875
+	std::string					dir;	// the child chdirs here before execve
+};
 
-	pid_t	pid;
-	int		input;	// write end of the script's stdin; -1 when there is no body
-	int		output;	// read end of the script's stdout
+// How a CgiJob ended, as the loop saw it. finishCgi() turns it into a status.
+enum CgiOutcome
+{
+	CgiExited,		// stdout reached EOF and the script exited: its output decides
+	CgiCrashed,		// the script died from a signal the loop did not send: 502
+	CgiTimedOut,	// the loop killed it after CGI_TIMEOUT_SEC: 504
+	CgiNotStarted	// pipe or fork failed in the server: 500
 };
 
 struct HandlerResult
@@ -55,7 +63,7 @@ struct HandlerResult
 	enum Kind
 	{
 		Respond,	// response holds a complete HTTP response: send it
-		CgiPending	// a script is running: poll cgi, then call finishCgi()
+		CgiPending	// a script must run: run cgi, then call finishCgi()
 	};
 
 	HandlerResult();
@@ -63,7 +71,7 @@ struct HandlerResult
 	Kind		kind;
 	std::string	response;	// Respond: serialized status line, headers and body
 	bool		close;		// Respond: close the connection once response is sent
-	CgiProcess	cgi;		// CgiPending
+	CgiJob		cgi;		// CgiPending
 };
 
 class RequestHandler
@@ -79,10 +87,10 @@ public:
 
 	HandlerResult	timeout(const HttpRequest &request, const Client &client) const;
 
-	// The script of a CgiPending result is over: its stdout reached EOF, or the
-	// loop killed it after CGI_TIMEOUT_SEC. Always returns Respond.
+	// The job of a CgiPending result is over. output is everything the script
+	// wrote to stdout (so far, if it was killed). Always returns Respond.
 	HandlerResult	finishCgi(const HttpRequest &request, const Client &client,
-						const std::string &output, bool timedOut) const;
+						const std::string &output, CgiOutcome outcome) const;
 
 private:
 	const Config	&_config;

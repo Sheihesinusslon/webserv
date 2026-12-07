@@ -62,10 +62,6 @@ static HandlerResult	respond(int code, bool close)
 	return (result);
 }
 
-CgiProcess::CgiProcess() : pid(-1), input(-1), output(-1)
-{
-}
-
 HandlerResult::HandlerResult() : kind(Respond), close(true)
 {
 }
@@ -112,11 +108,13 @@ HandlerResult	RequestHandler::timeout(const HttpRequest &request,
 // Stub
 HandlerResult	RequestHandler::finishCgi(const HttpRequest &request,
 					const Client &client, const std::string &output,
-					bool timedOut) const
+					CgiOutcome outcome) const
 {
 	(void)client;
 	(void)output;
-	if (timedOut)
+	if (outcome == CgiTimedOut)
 		return (respond(504, closeAfter(request)));
+	if (outcome == CgiNotStarted)
+		return (respond(500, closeAfter(request)));
 	return (respond(502, closeAfter(request)));
 }
