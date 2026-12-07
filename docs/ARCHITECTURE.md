@@ -293,15 +293,19 @@ enum CgiOutcome { CgiExited, CgiCrashed, CgiTimedOut, CgiNotStarted };
 ```
   C  handle()       checks the script is a regular file (404 / 403 otherwise),
                     builds argv + env                      -> CgiPending{job}
-  B  start          pipe + fork; parent ends O_NONBLOCK | FD_CLOEXEC
+  B  start          pipe + fork; the parent's two ends O_NONBLOCK (the child's stay
+                    blocking, as scripts expect)
                     pipe or fork failed                    -> finishCgi(.., "", CgiNotStarted)  500
-  B  child          dup2 the pipes onto 0 and 1, close every other fd, SIGPIPE back
-                    to SIG_DFL, chdir(dir), execve; on failure _exit(1) with no
-                    output, which C answers 502
-  B  same poll()    input  POLLOUT -> write request.body(), close input after the last byte
-                    output POLLIN  -> read into a buffer on the Connection until read() <= 0
-  B  EOF            close output, waitpid                  -> finishCgi(.., output, CgiExited)
+  B  child          dup2 the pipes onto 0 and 1, close every fd the loop knows
+                    (below), SIGPIPE back to SIG_DFL, chdir(dir), execve; on
+                    failure std::exit(1) with no output, which C answers 502
+  B  same poll()    input  POLLOUT -> write request.body(), close input after the last byte;
+                                      POLLERR: the script stopped reading, close input
+                    output POLLIN  -> read into a buffer on the Connection until read() <= 0;
+                                      POLLHUP may come with data still unread: keep reading
+  B  EOF            close output, waitpid(WNOHANG)         -> finishCgi(.., output, CgiExited)
                     died from a signal B did not send      -> finishCgi(.., output, CgiCrashed) 502
+                    still running: answer now, reap it later (killed at CGI_TIMEOUT_SEC)
   B  timeout        CGI_TIMEOUT_SEC: kill + waitpid        -> finishCgi(.., output, CgiTimedOut) 504
   B  client gone    kill + waitpid, close both fds         -> finishCgi is not called
   C  finishCgi()    CgiExited: parse the CGI headers and body (502 if they are invalid)
@@ -312,6 +316,16 @@ except reading the disk, so `handle()` can be unit-tested by checking the job it
 and every grade-0 rule (`poll`, `fcntl`, no `errno` after I/O) lives in `src/net/`.
 B executes the job without reading it: it never interprets `env`, as it never reads a
 header. The exit code does not matter; the output decides, as in nginx.
+
+**Fds in the child.** After `fork` the child holds a copy of every fd of the server:
+listeners, clients, other scripts' pipes. A script that keeps them open keeps clients
+connected and ports bound. Close-on-exec cannot help: it is set with `F_SETFD`, and the
+subject allows `fcntl` only with `F_SETFL`, `O_NONBLOCK` and `FD_CLOEXEC` -
+`fcntl(fd, F_SETFL, FD_CLOEXEC)` sets nothing. `sysconf` / `getrlimit` are not allowed
+either, so the child cannot close "everything up to the limit". The child is a copy of
+the loop, though, so it closes **every fd the loop knows**: its listeners, its
+connections and their pipes. The disk files C reads are closed before `handle()`
+returns, so that list is complete.
 
 What this means for a `Connection`: besides its socket it may now hold a running
 script (pid, both fds), how much of the body went into the script's stdin, the output
