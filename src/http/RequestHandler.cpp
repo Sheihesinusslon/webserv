@@ -1,4 +1,6 @@
 #include "http/RequestHandler.hpp"
+#include "http/Cgi.hpp"
+#include "http/ErrorPage.hpp"
 #include "http/HttpStatus.hpp"
 #include "http/HttpUtils.hpp"
 #include "webserv.hpp"
@@ -109,16 +111,25 @@ HandlerResult	RequestHandler::timeout(const HttpRequest &request,
 	return (respond(408, true));
 }
 
-// Stub
 HandlerResult	RequestHandler::finishCgi(const HttpRequest &request,
 					const Client &client, const std::string &output,
 					CgiOutcome outcome) const
 {
-	(void)client;
-	(void)output;
+	const ServerConfig	*server;
+	HttpResponse		response(200);
+	HandlerResult		result;
+
+	server = _config.matchServer(client.local, request.header("host"));
 	if (outcome == CgiTimedOut)
-		return (respond(504, closeAfter(request)));
-	if (outcome == CgiNotStarted)
-		return (respond(500, closeAfter(request)));
-	return (respond(502, closeAfter(request)));
+		response = errorResponse(504, server);
+	else if (outcome == CgiNotStarted)
+		response = errorResponse(500, server);
+	else if (outcome == CgiCrashed || !parseCgiOutput(output, response))
+		response = errorResponse(502, server);
+	result.kind = HandlerResult::Respond;
+	result.close = closeAfter(request);
+	response.setClose(result.close);
+	response.setHeadOnly(request.method() == "HEAD");
+	result.response = response.buffer();
+	return (result);
 }

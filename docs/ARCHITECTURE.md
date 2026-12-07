@@ -8,9 +8,9 @@ the contracts between modules, and how each subject requirement maps to an owner
 | part | state |
 |---|---|
 | A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath |
-| B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion, CGI jobs run through the same `poll()` (#18). See [NET_MODULE.md](NET_MODULE.md) |
-| C - http & handlers | **in progress** - request parser (`HttpRequest`, #7) and response builder with default error pages (`HttpResponse`, #8) done; B/C contract (`RequestHandler`, #6) still answers with stubs that do not use the builder yet; handlers not started |
-| CGI | **B side done** - C describes the script as a `CgiJob`, B runs it (section 4); the loop is tested with stand-in jobs (#18). Environment, output parsing and the wiring in `handle()` (#17) not started |
+| B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion, CGI jobs run through the same `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
+| C - http & handlers | **in progress** - request parser (`HttpRequest`) and response builder with default error pages (`HttpResponse`) done; B/C contract (`RequestHandler`) still answers with stubs that do not use the builder yet; handlers not started |
+| CGI | **both sides built, not wired** - C describes the script as a `CgiJob`, B runs it (section 4). B: the loop runs jobs. C: finding the script, the environment, parsing the output, `finishCgi()`. Still to do once `handle()` routes requests: returning `CgiPending` from it |
 | `www/` content + Python test suite | not started |
 
 ---
@@ -341,16 +341,55 @@ the request stays alive until `finishCgi()`. While a script runs, `_out` is empt
 the connection is not idle: it counts as busy for back-pressure and a half-close keeps
 it, as for pending output.
 
-**Inputs from routing.** To build the job, C needs what routing (#10) works out: the
-interpreter (`cgi_ext`), the script's filesystem path (`resolvePath()`), `SCRIPT_NAME`
-and `PATH_INFO` (where the script ends in the URL), and the query string, still
-encoded. They are gathered in one struct, `CgiTarget` (#17), so `handle()` fills it once
-the request is routed and the environment builder never depends on how routing works.
+**From request to job, from output to response** (module C, `include/http/Cgi.hpp`),
+three pure functions:
 
-**Today:** the loop runs any `CgiPending` it gets, but the real `handle()` returns none
-yet (#17), so CGI is exercised only by the loop's tests, through a stand-in handler -
-`RequestHandler`'s methods are virtual for that. `handle()`, `timeout()` and
-`finishCgi()` still return placeholder answers that do not use `HttpResponse` yet.
+```cpp
+bool   findCgiTarget(const LocationConfig &, const std::string &path,   // normalised, no query
+                     const std::string &query, CgiTarget &);            // false: not CGI
+CgiJob makeCgiJob(const CgiTarget &, const HttpRequest &, const Client &);
+bool   parseCgiOutput(const std::string &output, HttpResponse &);       // false: 502
+```
+
+`CgiTarget` holds what routing works out: the interpreter (`cgi_ext`), the
+script's path on disk (`resolvePath()`, empty when it escapes `root`: 403), `SCRIPT_NAME`
+and `PATH_INFO`, and the query string, still encoded. The script is the first path
+segment whose extension has a `cgi_ext`; the rest of the path is `PATH_INFO`
+(`/cgi-bin/x.py/a/b` -> `/cgi-bin/x.py` + `/a/b`).
+
+**One deviation from RFC 3875:** with nothing after the script, `PATH_INFO` should be
+empty; we set it to the script's URL path instead (`/cgi-bin/x.py`). The 42
+`cgi_tester` (Go's CGI library) rebuilds the URL from `REQUEST_URI` and answers
+`500 PATH_INFO not found` / `PATH_INFO incorrect` unless `PATH_INFO` equals its decoded
+path. With an extra path (`/x.py/a/b`) `PATH_INFO` stays RFC-correct (`/a/b`).
+
+- **The job.** `argv = { interpreter, script }`, `dir` = the script's directory. The
+  child runs in `dir`, so a relative script is passed by its file name (`hello.py`),
+  also as `SCRIPT_FILENAME`; an absolute one is kept. There is no `getcwd` in the
+  subject's list to make it absolute.
+- **The environment.** `GATEWAY_INTERFACE`, `SERVER_SOFTWARE`, `SERVER_PROTOCOL`,
+  `SERVER_NAME` (the `Host` without its port, else the address reached), `SERVER_PORT`,
+  `REQUEST_METHOD`, `REQUEST_URI`, `SCRIPT_NAME`, `SCRIPT_FILENAME`, `PATH_INFO`,
+  `QUERY_STRING` (set even when empty), `REMOTE_ADDR`, `REMOTE_PORT`,
+  `REDIRECT_STATUS=200` (php-cgi refuses to run without it), `CONTENT_LENGTH` (the
+  de-chunked size) when there is a body, `CONTENT_TYPE`, and every other header as
+  `HTTP_*` - except `Transfer-Encoding` (the body is no longer chunked) and `Proxy`
+  (`HTTP_PROXY` would set the script's proxy: "httpoxy").
+- **The output.** Headers end at the first empty line, `\n` or `\r\n`. At least one of
+  `Status`, `Content-Type`, `Location` is required (RFC 3875). `Status` sets the code,
+  with our reason phrase; `Location` without `Status` gives 302; a `Content-Length`
+  cuts the body, and one longer than the output is a 502; without it the body runs to
+  EOF. Other headers pass through, except those `HttpResponse` writes itself.
+- **`finishCgi()`**: `CgiExited` -> the parsed answer, or 502; `CgiCrashed` -> 502 even
+  with output; `CgiTimedOut` -> 504; `CgiNotStarted` -> 500. Errors use the server's
+  `error_page`; keep-alive and `HEAD` follow the request.
+
+**Today:** the loop runs any `CgiPending` it gets, but `handle()` returns none yet, so
+CGI is exercised only by the tests: `tests/unit/cgi.cpp` for these three functions, the loop's tests
+through a stand-in handler (`RequestHandler`'s methods are virtual for that). Wiring
+`handle()` waits for request routing (matching the location): find the location, `findCgiTarget()`, check the
+script is a regular file (404 / 403), return `CgiPending{makeCgiJob(...)}`. `handle()`
+and `timeout()` still return placeholder answers.
 
 ---
 
@@ -464,7 +503,7 @@ include/
   net/      Socket.hpp  EventLoop.hpp  Connection.hpp                  (B)   exists
   http/     HttpRequest.hpp  RequestHandler.hpp  HttpResponse.hpp    (C)   exists
             HttpStatus.hpp  ErrorPage.hpp  HttpUtils.hpp  FileUtils.hpp
-            Cgi.hpp        CgiTarget, environment, output parsing    (C)   to write, #17
+            Cgi.hpp        CgiTarget, environment, output parsing    (C)   exists
   net/      CgiProcess.hpp running a CgiJob: pipes, fork, kill, reap (B)   exists
   bonus/    bonus-only headers
 src/
@@ -473,7 +512,7 @@ tests/
   configs/  valid/ and invalid/ fixtures
   unit/     config.cpp  matching.cpp  paths.cpp  listener.cpp  loop.cpp
             connection.cpp  http_request.cpp  handler.cpp
-            http_response.cpp                              - run by tests/run_tests.sh
+            http_response.cpp  cgi.cpp                     - run by tests/run_tests.sh
 ```
 
 `Listener` lives in `config/`, not `net/`: A produces it, B only consumes it. Keeping it

@@ -298,8 +298,8 @@ subject allows; never after `recv` / `send`.)
 
 ## Still to do
 
-The handler behind the loop still returns placeholder answers, and never a CGI job
-(#17); the loop does not change when the real ones arrive.
+The handler behind the loop still returns placeholder answers, and never a CGI job;
+the loop does not change when the real ones arrive.
 
 ---
 

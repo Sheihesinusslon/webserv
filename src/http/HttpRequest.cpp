@@ -374,6 +374,11 @@ const std::string	&HttpRequest::version() const
 	return (_version);
 }
 
+const std::map<std::string, std::string>	&HttpRequest::headers() const
+{
+	return (_headers);
+}
+
 bool	HttpRequest::hasHeader(const std::string &name) const
 {
 	return (_headers.find(toLower(name)) != _headers.end());

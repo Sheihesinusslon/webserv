@@ -531,7 +531,7 @@ static void	testHalfClosePipelined(const Config &config)
 	close(client);
 }
 
-// ---- resilience (#16) -------------------------------------------------------
+// ---- resilience ------------------------------------------------------------
 
 static std::size_t	openFds(void)
 {
@@ -779,9 +779,9 @@ static void	testBurstNoLeaks(const Config &config)
 }
 
 
-// ---- CGI in the loop (#18) -------------------------------------------------
+// ---- CGI in the loop -------------------------------------------------------
 
-// Stands in for the HTTP side (#17): /cgi/<name> becomes a hand-made job, and
+// Stands in for the HTTP module: /cgi/<name> becomes a hand-made job, and
 // the answer echoes the outcome and the script's output, so these tests check
 // the loop alone - pipes, processes, clocks - not CGI parsing.
 class CgiTestHandler : public RequestHandler

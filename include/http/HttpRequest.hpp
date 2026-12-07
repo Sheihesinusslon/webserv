@@ -58,6 +58,7 @@ public:
 	const std::string	&version() const;	// "HTTP/1.0" or "HTTP/1.1"
 	bool				hasHeader(const std::string &name) const;
 	const std::string	&header(const std::string &name) const;	// case-insensitive
+	const std::map<std::string, std::string>	&headers() const;	// names lowercased
 
 	// valid once the state is Complete
 	const std::string	&body() const;
