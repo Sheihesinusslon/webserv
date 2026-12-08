@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>webserv // handshake</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="grid-bg"></div>
+
+<main id="app">
+
+	<!-- start -->
+	<section id="screen-start" class="screen">
+		<div class="logo">
+			<span class="prompt">$</span> ./webserv <span class="dim">--defence</span><span class="caret">_</span>
+		</div>
+		<div class="modes">
+			<button class="mode-card" data-mode="basic">
+				<span class="mode-name">BASIC</span>
+				<span class="mode-desc">The parts, what each one owns, the rules and the classic gotchas. What every evaluator asks.</span>
+			</button>
+			<button class="mode-card" data-mode="advanced">
+				<span class="mode-name">ADVANCED</span>
+				<span class="mode-desc">The code: which class does what, the main interfaces and how the modules talk to each other.</span>
+			</button>
+		</div>
+		<button id="btn-resume" class="btn ghost hidden"></button>
+	</section>
+
+	<!-- hub -->
+	<section id="screen-hub" class="screen hidden">
+		<header class="topbar">
+			<span class="dim">mode:</span> <span id="hub-mode"></span>
+			<button id="btn-quit" class="btn ghost small">menu</button>
+		</header>
+		<div class="ring-wrap">
+			<svg id="ring" viewBox="-30 -30 360 360" aria-label="connection progress"></svg>
+		</div>
+		<div id="hub-cards" class="cards"></div>
+		<div id="final" class="final hidden">
+			<pre id="final-log" class="term"></pre>
+			<div id="final-stats" class="stats"></div>
+			<div id="final-parts" class="stats parts"></div>
+			<div class="final-actions">
+				<button id="btn-again" class="btn">play again</button>
+				<button id="btn-switch" class="btn ghost">switch mode</button>
+			</div>
+		</div>
+	</section>
+
+	<!-- block -->
+	<section id="screen-block" class="screen hidden">
+		<header class="topbar">
+			<button id="btn-hub" class="btn ghost small">&#9666; hub</button>
+			<span id="block-title" class="block-title"></span>
+			<span id="block-retry" class="retry"></span>
+		</header>
+		<div id="pips" class="pips"></div>
+		<article id="card" class="card"></article>
+	</section>
+
+</main>
+
+<script>var QUIZ_BANK = {};</script>
+<script src="questions/general.js"></script>
+<script src="questions/config.js"></script>
+<script src="questions/net.js"></script>
+<script src="questions/http.js"></script>
+<script src="questions/cgi.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
