@@ -104,6 +104,38 @@ expect_output "junk host rejected"       "invalid listen value" \
 expect_output "junk host with port too"  "invalid listen value" \
 	$CHECK tests/configs/invalid/bad_listen_host_port.conf
 
+echo "-- paths on disk: a bad path is a warning, not an error"
+for CONF in tests/configs/warn/*.conf; do
+	run_test      "warn    $(basename "$CONF") loads"   0         $CHECK "$CONF"
+	expect_output "warn    $(basename "$CONF") warns"   "warning:" $CHECK "$CONF"
+done
+if $CHECK tests/configs/valid/paths_exist.conf 2>&1 | grep -q "warning:"; then
+	ko "existing paths: no warning"
+else
+	ok "existing paths: no warning"
+fi
+expect_output "missing root"             "server 0.0.0.0:8601: root 'tests/configs/no_such_dir' not found" \
+	$CHECK tests/configs/warn/root_missing.conf
+expect_output "root is a file"           "root 'tests/configs/valid/minimal.conf' is not a directory" \
+	$CHECK tests/configs/warn/root_not_dir.conf
+expect_output "missing location root"    "location /kapouet: root 'tests/configs/no_such_dir' not found" \
+	$CHECK tests/configs/warn/location_root_missing.conf
+expect_output "missing error page"       "error_page 404 'tests/configs/no_such_page.html' not found" \
+	$CHECK tests/configs/warn/error_page_missing.conf
+expect_output "error page is a dir"      "error_page 500 'tests/configs' is not a regular file" \
+	$CHECK tests/configs/warn/error_page_dir.conf
+expect_output "missing upload_store"     "location /uploads: upload_store 'tests/configs/no_such_dir' not found" \
+	$CHECK tests/configs/warn/upload_store_missing.conf
+expect_output "missing interpreter"      "cgi_ext .py '/no/such/python3' not found" \
+	$CHECK tests/configs/warn/cgi_missing.conf
+expect_output "interpreter not runnable" "cgi_ext .py 'tests/configs/valid/minimal.conf' is not executable" \
+	$CHECK tests/configs/warn/cgi_not_executable.conf
+if [ -z "$($CHECK tests/configs/warn/root_missing.conf 2>/dev/null)" ]; then
+	ok "warnings go to stderr"
+else
+	ko "warnings go to stderr"
+fi
+
 echo "-- server: bind, answer HTTP, stop on SIGINT"
 SOCK_OUT="$(mktemp /tmp/webserv_sock.XXXXXX)"
 $BIN tests/configs/valid/bind.conf > "$SOCK_OUT" 2>&1 &

@@ -236,6 +236,29 @@ static void	testDefaultServer(void)
 		config.matchServer(port, "") == nameless);
 }
 
+static void	testPathWarnings(void)
+{
+	Config	config;
+
+	std::cout << "-- paths on disk are checked, as warnings" << std::endl;
+	if (load(config, "tests/configs/valid/paths_exist.conf"))
+		checkEqual("existing paths: no warning", config.warnings().size(), 0);
+	if (load(config, "tests/configs/warn/root_missing.conf"))
+		checkEqual("inherited root is reported once, not per location",
+			config.warnings().size(), 1);
+	if (load(config, "tests/configs/warn/location_root_missing.conf"))
+		checkEqual("only the location's own root is reported",
+			config.warnings().size(), 1);
+	if (load(config, "tests/configs/valid/minimal.conf"))
+		checkEqual("a new load clears the old warnings",
+			config.warnings().size(), 0);
+	if (load(config, "tests/configs/warn/cgi_missing.conf"))
+		checkEqual("warning text",
+			config.warnings().empty() ? "" : config.warnings()[0],
+			"tests/configs/warn/cgi_missing.conf: server paths.test,"
+			" location /cgi-bin: cgi_ext .py '/no/such/python3' not found");
+}
+
 int	main(void)
 {
 	testFormatting();
@@ -244,6 +267,7 @@ int	main(void)
 	testInheritance();
 	testDirectives();
 	testDefaultServer();
+	testPathWarnings();
 	std::cout << "unit passed: " << g_passed << "   failed: " << g_failed
 		<< std::endl;
 	return (g_failed == 0 ? 0 : 1);
