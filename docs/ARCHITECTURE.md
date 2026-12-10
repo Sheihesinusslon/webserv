@@ -7,7 +7,7 @@ the contracts between modules, and how each subject requirement maps to an owner
 
 | part | state |
 |---|---|
-| A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath |
+| A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath; paths on disk checked at load, as warnings |
 | B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion. Still to do: CGI pipes in `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
 | C - http & handlers | **in progress** - request parser (`HttpRequest`, #7) and response builder with default error pages (`HttpResponse`, #8) done; B/C contract (`RequestHandler`, #6) still answers with stubs that do not use the builder yet; handlers not started |
 | CGI | not started |
@@ -102,6 +102,7 @@ Turns the config file into an immutable in-memory model and answers routing ques
 | Deduplicating `listen` into unique `host:port` listeners | |
 | `matchServer()` and `matchLocation()` resolution | |
 | `resolvePath()` - URL to filesystem path, plus containment check | |
+| Checking at load that configured paths exist | |
 
 - **Input:** a file path.
 - **Output:** an object graph that B and C query, read-only, for the process lifetime.
@@ -190,6 +191,10 @@ handling. Those belong to C's static-file handler.
 
 `load()` returns `false` and fills `Config::error()` rather than throwing, so a bad
 config can never take the process down.
+
+A path that is missing on disk (`root`, `upload_store`, `error_page`, a CGI interpreter)
+is not an error: `load()` succeeds and lists it in `Config::warnings()`, which `main`
+prints on stderr. See CONFIG_MODULE.md, *Paths on disk*.
 
 A listener maps to a **list** of candidate server blocks, not one: several `server`
 blocks may share a `host:port`. B binds the keys; C resolves the value list per request
@@ -422,7 +427,7 @@ src/
   config/  net/  http/  main.cpp                                           exists
   cgi/                                                                     to write
 tests/
-  configs/  valid/ and invalid/ fixtures
+  configs/  valid/, invalid/ and warn/ fixtures
   unit/     config.cpp  matching.cpp  paths.cpp  listener.cpp  loop.cpp
             connection.cpp  http_request.cpp  handler.cpp
             http_response.cpp                              - run by tests/run_tests.sh
@@ -435,8 +440,8 @@ on A's side means B depends on A's headers and never the reverse.
 
 ```
 ./webserv [file]        run: bind every listener, serve
-./webserv -t [file]     test the config: verdict on stderr, exit 0 / 1       (nginx -t)
-./webserv -T [file]     test and dump: config on stdout, verdict on stderr  (nginx -T)
+./webserv -t [file]     test the config: warnings and verdict on stderr, exit 0 / 1  (nginx -t)
+./webserv -T [file]     test and dump: config on stdout, verdict on stderr         (nginx -T)
 ```
 
 Split the Makefile source list per owner so three people adding files never collide on
