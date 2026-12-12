@@ -1,9 +1,9 @@
 #include "http/RequestHandler.hpp"
-#include "http/HttpStatus.hpp"
+#include "http/ErrorPage.hpp"
+#include "http/HttpResponse.hpp"
 #include "http/HttpUtils.hpp"
+#include "http/Uri.hpp"
 #include "webserv.hpp"
-
-#include <sstream>
 
 // Connection is a comma-separated list of tokens: "keep-alive, Upgrade"
 static bool	hasToken(const std::string &list, const std::string &token)
@@ -37,29 +37,91 @@ static bool	closeAfter(const HttpRequest &request)
 	return (!hasToken(connection, "keep-alive"));
 }
 
-static HandlerResult	respond(int code, bool close)
+// The one way out: the Connection header and result.close come from the same
+// value, so they can never disagree. A HEAD answer never carries a body.
+static HandlerResult	finish(HttpResponse &response, const HttpRequest &request,
+							bool close)
 {
-	HandlerResult		result;
-	std::ostringstream	out;
-	std::string			body;
+	HandlerResult	result;
 
-	if (code == 200)
-		body = "Hello, world!\n";
-	else
-	{
-		std::ostringstream	text;
-		text << code << " " << reasonPhrase(code) << "\n";
-		body = text.str();
-	}
-	out << "HTTP/1.1 " << code << " " << reasonPhrase(code) << "\r\n"
-		<< "Content-Type: text/plain\r\n"
-		<< "Content-Length: " << body.size() << "\r\n"
-		<< "Connection: " << (close ? "close" : "keep-alive") << "\r\n"
-		<< "\r\n" << body;
+	response.setClose(close);
+	response.setHeadOnly(request.method() == "HEAD");
 	result.kind = HandlerResult::Respond;
-	result.response = out.str();
+	result.response = response.buffer();
 	result.close = close;
 	return (result);
+}
+
+// A location without allow_methods accepts GET only: forgetting the line
+// must make a location read-only, never writable.
+static bool	methodAllowed(const LocationConfig &location, const std::string &method)
+{
+	if (location.allowMethods.empty())
+		return (method == METHOD_GET);
+	return (location.isMethodAllowed(method));
+}
+
+// "GET, POST", for the Allow header of a 405.
+static std::string	allowedList(const LocationConfig &location)
+{
+	std::string	list;
+
+	if (location.allowMethods.empty())
+		return (METHOD_GET);
+	for (size_t i = 0; i < location.allowMethods.size(); i++)
+	{
+		if (i > 0)
+			list += ", ";
+		list += location.allowMethods[i];
+	}
+	return (list);
+}
+
+// The answer when routing stops a request. A redirect carries Location;
+// a 405 carries Allow (RFC 9110 requires it).
+static HandlerResult	refuse(int status, const HttpRequest &request,
+							const Route &route)
+{
+	HttpResponse	response = errorResponse(status, route.server);
+
+	if (status == 405)
+		response.addHeader("Allow", allowedList(*route.location));
+	else if (status >= 300 && status < 400 && route.location != NULL)
+		response.addHeader("Location", route.location->redirectTarget);
+	return (finish(response, request, closeAfter(request)));
+}
+
+// True when the file's extension has a cgi_ext interpreter in this location.
+static bool	isCgi(const Route &route)
+{
+	size_t	slash = route.path.rfind('/');
+	size_t	dot = route.path.rfind('.');
+
+	if (dot == std::string::npos || dot < slash)
+		return (false);
+	return (!route.location->cgiInterpreter(route.path.substr(dot)).empty());
+}
+
+// Placeholder answer for a worker that does not exist yet.
+static HandlerResult	stub(const HttpRequest &request)
+{
+	HttpResponse	response(200);
+
+	response.setBody("Hello, world!\n", "text/plain");
+	return (finish(response, request, closeAfter(request)));
+}
+
+// Step 5: hand the request to the worker for its method. Each worker's issue
+// replaces its line; until then they answer 200 so the loop tests stay real.
+static HandlerResult	dispatch(const HttpRequest &request, const Route &route)
+{
+	if (isCgi(route))
+		return (stub(request));				// CGI, #17
+	if (request.method() == METHOD_GET)
+		return (stub(request));				// static files, #11
+	if (request.method() == METHOD_POST)
+		return (stub(request));				// uploads, #13
+	return (stub(request));					// DELETE, #14
 }
 
 CgiProcess::CgiProcess() : pid(-1), input(-1), output(-1)
@@ -74,49 +136,92 @@ RequestHandler::RequestHandler(const Config &config) : _config(config)
 {
 }
 
+// The server block for this request: by the address the client reached, then
+// by Host. Works even after a parse error, when Host may be missing:
+// matchServer() then falls back to the default server of that address.
+const ServerConfig	*RequestHandler::serverFor(const HttpRequest &request,
+						const Client &client) const
+{
+	return (_config.matchServer(client.local, request.header("host")));
+}
+
 size_t	RequestHandler::bodyLimit(const HttpRequest &request,
 			const Client &client) const
 {
-	const ServerConfig		*server;
+	const ServerConfig		*server = serverFor(request, client);
 	const LocationConfig	*location;
+	std::string				path;
+	std::string				query;
 
-	server = _config.matchServer(client.local, request.header("host"));
 	if (server == NULL)
 		return (DEFAULT_CLIENT_MAX_BODY_SIZE);
-	location = server->matchLocation(
-			request.target().substr(0, request.target().find('?')));
+	// same cleaned path as findRoute(): "/upload/../x" must not get /upload's limit
+	if (!normalizeTarget(request.target(), path, query))
+		return (server->clientMaxBodySize);	// handle() will answer 400
+	location = server->matchLocation(path);
 	if (location == NULL)
 		return (server->clientMaxBodySize);
 	return (location->clientMaxBodySize);
 }
 
-// Stub
+// Steps 1 to 4 of routing (ARCHITECTURE.md section 5). Fills route and
+// returns 0 when the request may go on to a method handler, otherwise the
+// status to answer: 400, 404, the location's return code, 405 or 403.
+int	RequestHandler::findRoute(const HttpRequest &request, const Client &client,
+		Route &route) const
+{
+	route.server = serverFor(request, client);
+	if (route.server == NULL)
+		return (500);			// every listener has a server: cannot happen
+	if (!normalizeTarget(request.target(), route.path, route.query))
+		return (400);
+	route.location = route.server->matchLocation(route.path);
+	if (route.location == NULL)
+		return (404);
+	if (route.location->hasRedirect())
+		return (route.location->redirectCode);
+	if (!methodAllowed(*route.location, request.method()))
+		return (405);
+	if (route.location->root.empty())
+		return (0);				// no files here: the method handler decides
+	route.file = route.location->resolvePath(route.path);
+	if (route.file.empty())
+		return (403);			// would leave the root
+	return (0);
+}
+
 HandlerResult	RequestHandler::handle(const HttpRequest &request,
 					const Client &client) const
 {
-	(void)client;
-	if (request.errorStatus() != 0)
-		return (respond(request.errorStatus(), true));
-	return (respond(200, closeAfter(request)));
+	if (request.errorStatus() != 0)				// the parser refused it
+	{
+		HttpResponse	response = errorResponse(request.errorStatus(),
+							serverFor(request, client));
+		return (finish(response, request, true));
+	}
+	Route	route;
+	int		status = findRoute(request, client, route);	// steps 1 to 4
+	if (status != 0)
+		return (refuse(status, request, route));
+	return (dispatch(request, route));					// step 5
 }
 
-// Stub
 HandlerResult	RequestHandler::timeout(const HttpRequest &request,
 					const Client &client) const
 {
-	(void)request;
-	(void)client;
-	return (respond(408, true));
+	HttpResponse	response = errorResponse(408, serverFor(request, client));
+
+	return (finish(response, request, true));
 }
 
-// Stub
+// Stub until CGI (#17): only the two failure answers exist.
 HandlerResult	RequestHandler::finishCgi(const HttpRequest &request,
 					const Client &client, const std::string &output,
 					bool timedOut) const
 {
-	(void)client;
+	HttpResponse	response = errorResponse(timedOut ? 504 : 502,
+						serverFor(request, client));
+
 	(void)output;
-	if (timedOut)
-		return (respond(504, closeAfter(request)));
-	return (respond(502, closeAfter(request)));
+	return (finish(response, request, closeAfter(request)));
 }
