@@ -17,6 +17,10 @@ One file per block in `questions/`. Every question has `mode` (`basic` / `advanc
 `explain` (shown on a right answer). Optional `code` adds a snippet under the question.
 In any text, `` `x` `` renders as code and `**x**` as bold.
 
+Ask about how the server works and why, never about the state of the project (what is
+done or still to do): those questions go stale. Give enough context in the question
+itself to say where in the server it happens.
+
 | type | fields | answer |
 |---|---|---|
 | `single` | `options` | `answer`: index of the right option |

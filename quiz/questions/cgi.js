@@ -449,15 +449,15 @@ QUIZ_BANK.cgi = [
 		explain: "Between fork and execve the child only does syscalls on prepared data. If execve fails: `std::exit(1)` with no output." },
 
 	{ mode: "advanced", type: "single",
-		q: "Why is `CgiCrashed` only 'best effort'?",
+		q: "A CGI script that dies from a signal (a segfault, say) should get a 502. The loop checks how the script ended with `waitpid(WNOHANG)` as soon as its output pipe reaches EOF. Why does this check sometimes miss the crash?",
 		options: [
-			"stdout reaches EOF while the script is still exiting, so `waitpid(WNOHANG)` often still says 'running' at that moment",
-			"Signals cannot be detected",
-			"Because `kill()` may fail",
-			"Python never crashes"
+			"The pipe reports EOF a moment before the process is fully gone, so `waitpid` can still say 'running'",
+			"`waitpid` cannot tell a signal from a normal exit",
+			"The kernel hides signals sent to child processes",
+			"Because `kill()` may fail"
 		], answer: 0,
-		hint: "Which comes first: the pipe closing or the process being reapable?",
-		explain: "Only a death already visible is `CgiCrashed`; otherwise `CgiExited` and the output decides (a half answer -> 502)." },
+		hint: "Which comes first: the pipe closing or the process being reapable? And `WNOHANG` never waits.",
+		explain: "The loop never blocks to wait for the child, so a crash is reported only when it is already visible. Otherwise the outcome is 'exited' and the output decides: a script that died mid-answer left an incomplete answer (502); one that died after a complete answer is served, as nginx does." },
 
 	{ mode: "advanced", type: "single",
 		q: "`CgiProcess::readSome()` returns false. Meaning?",
@@ -497,16 +497,5 @@ QUIZ_BANK.cgi = [
 		options: ["502: a declared length longer than the output is invalid", "A 40-byte body", "Padding to 100", "504"],
 		answer: 0,
 		hint: "A longer body would be cut to the declared length; a shorter one...",
-		explain: "Longer than declared: cut. Shorter than declared: the script did not finish its answer -> 502." },
-
-	{ mode: "advanced", type: "single",
-		q: "What remains to be done for CGI (as of this branch)?",
-		options: [
-			"`handle()` must return `CgiPending` once it routes requests; both sides are built and tested",
-			"Nothing, CGI is served end to end",
-			"The loop cannot run jobs yet",
-			"`parseCgiOutput()` is not written"
-		], answer: 0,
-		hint: "Check the Status table at the top of ARCHITECTURE.md.",
-		explain: "C builds the job and parses output; B runs jobs. Wiring waits for request routing in `handle()`." }
+		explain: "Longer than declared: cut. Shorter than declared: the script did not finish its answer -> 502." }
 ];

@@ -118,15 +118,15 @@ QUIZ_BANK.net = [
 		explain: "HTTP (C) knows the rules; the loop (B) only gets told 'close after sending' or not." },
 
 	{ mode: "basic", type: "single",
-		q: "Why is `SIGPIPE` ignored?",
+		q: "A user closes the browser tab while the server is still sending a big page. The server's next `send()` to that socket makes the kernel raise the `SIGPIPE` signal. Why does the server ignore `SIGPIPE` at startup?",
 		options: [
-			"Writing to a client that has disconnected would kill the whole process otherwise",
-			"To stop Ctrl-C from killing the server",
-			"Because CGI scripts send it",
-			"The subject requires it"
+			"By default `SIGPIPE` kills the process: one client leaving would take the whole server down",
+			"So Ctrl-C cannot stop the server",
+			"Because CGI scripts send it to the server",
+			"So `send()` waits until the client comes back"
 		], answer: 0,
-		hint: "Default action of SIGPIPE: terminate.",
-		explain: "A client vanishing mid-send raises SIGPIPE, which by default kills the process. Ignored, `send()` just fails and we close." },
+		hint: "What is the default action of `SIGPIPE`?",
+		explain: "Writing to a connection the other side has closed raises `SIGPIPE`, whose default action is to terminate the process. Ignored, `send()` just fails, and the server closes that one connection and carries on." },
 
 	{ mode: "basic", type: "single",
 		q: "Allocating memory for one client's request fails (`std::bad_alloc`). What happens?",
