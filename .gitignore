@@ -10,3 +10,6 @@ webserv_bonus
 *.log
 *.out
 .DS_Store
+
+www/uploads/*
+!www/uploads/.gitkeep

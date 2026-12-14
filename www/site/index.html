@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<title>webserv.test</title>
+	<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+	<h1>webserv.test</h1>
+	<p>Default virtual host (<code>www/site</code>). Served when
+	<code>Host</code> is <code>webserv.test</code>, or when nothing else matches
+	on 127.0.0.1:8080 / *:8081.</p>
+	<ul>
+		<li><a href="/assets/">/assets/</a> — autoindex (alias: files live in this folder)</li>
+		<li><a href="/assets/logo.svg">/assets/logo.svg</a></li>
+		<li><a href="/old-site">/old-site</a> — configured 301 to /</li>
+		<li><code>/uploads</code> — POST stores files in <code>www/uploads</code></li>
+		<li><a href="/cgi-bin/hello.py">/cgi-bin/hello.py</a></li>
+		<li><a href="/missing">/missing</a> — 404 page</li>
+	</ul>
+</body>
+</html>
