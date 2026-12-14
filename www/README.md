@@ -1,0 +1,30 @@
+# Demo content for `config/default.conf`
+
+This tree is what GET / POST / DELETE / CGI will open once those handlers exist.
+Requests are already routed (#10); the method handlers are still stubs, so these
+files are not served yet.
+
+Paths follow **alias** semantics: the location prefix is stripped, then `root` is
+prepended. So `location /assets` with inherited `root www/site` maps
+`/assets/logo.svg` to `www/site/logo.svg`, not `www/site/assets/logo.svg`.
+
+| URL (after Host / listen match) | File |
+|---|---|
+| `GET /` on webserv.test | `www/site/index.html` |
+| `GET /style.css` | `www/site/style.css` |
+| `GET /assets/logo.svg` | `www/site/logo.svg` |
+| `GET /assets/gallery/` | listing of `www/site/gallery/` (autoindex) |
+| `GET /` on second.test | `www/second/index.html` |
+| `GET /api/status.json` | `www/second/api/status.json` |
+| `GET /cgi-bin/hello.py` | `www/cgi-bin/hello.py` |
+| POST store for `/uploads` | `www/uploads/` |
+| `error_page` 403–500 | `www/errors/*.html` |
+
+`location /kapouet` uses `root /tmp/www` on purpose (subject example). That directory
+is outside the repo, so create it once on the machine that runs the server:
+
+    sh www/setup_kapouet.sh
+
+Then `GET /kapouet/pouic/toto/pouet` maps to `/tmp/www/pouic/toto/pouet`.
+
+`www/uploads/` is the upload store. Do not commit files dropped there by POST.
