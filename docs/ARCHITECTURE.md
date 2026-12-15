@@ -8,10 +8,11 @@ the contracts between modules, and how each subject requirement maps to an owner
 | part | state |
 |---|---|
 | A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath; paths on disk checked at load, as warnings |
-| B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion, CGI jobs run through the same `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
-| C - http & handlers | **in progress** - request parser (#7), response builder and error pages (#8), routing (#10) done: every request is routed and refused or dispatched; the method handlers (GET, POST, DELETE, CGI) are stubs answering 200 |
-| CGI | **both sides built, not wired** - C describes the script as a `CgiJob`, B runs it (section 4). B: the loop runs jobs. C: finding the script, the environment, parsing the output, `finishCgi()`. Still to do: returning `CgiPending` from `handle()` |
-| `www/` content + Python test suite | not started |
+| B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion, CGI scripts run through the same `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
+| C - http & handlers | **in progress** - request parser, response builder and error pages, routing and CGI done: every request is routed and refused, sent to a CGI script, or dispatched; the GET, POST and DELETE handlers are stubs answering 200 |
+| CGI | **done** - C describes the script as a `CgiJob`, B runs it (section 4); checked with `www/cgi-bin`, `tests/cgi_tester` and chunked bodies |
+| `www/` content | **done** - a demo tree for `config/default.conf`, see [www/README.md](../www/README.md) |
+| Python test suite | not started |
 
 ---
 
@@ -389,12 +390,19 @@ path. With an extra path (`/x.py/a/b`) `PATH_INFO` stays RFC-correct (`/a/b`).
   with output; `CgiTimedOut` -> 504; `CgiNotStarted` -> 500. Errors use the server's
   `error_page`; keep-alive and `HEAD` follow the request.
 
-**Today:** the loop runs any `CgiPending` it gets, but `handle()` returns none yet, so
-CGI is exercised only by the tests: `tests/unit/cgi.cpp` for these three functions, the loop's tests
-through a stand-in handler (`RequestHandler`'s methods are virtual for that). Wiring
-`handle()` waits for request routing (matching the location): find the location, `findCgiTarget()`, check the
-script is a regular file (404 / 403), return `CgiPending{makeCgiJob(...)}`. `handle()`
-and `timeout()` still return placeholder answers.
+**In `handle()`:** once routing has passed (location, redirect, method, `root`),
+`findCgiTarget()` decides whether the request is CGI. If it is, the script must be a
+regular file the server may read (`checkFile()`, `FileUtils.hpp`): missing -> 404, a
+directory or unreadable file -> 403, a location without `root` -> 404 (no files there,
+as for GET). Then `handle()` returns `CgiPending{makeCgiJob(...)}`. The script needs no
+execute bit: the interpreter runs it.
+
+**Tests:** `tests/unit/cgi.cpp` checks the three functions and the job `handle()`
+returns (`tests/configs/valid/cgi.conf`); the loop's tests run hand-made jobs through a
+stand-in handler (`RequestHandler`'s methods are virtual for that);
+`tests/run_tests.sh` runs the scripts in `tests/cgi/` and `tests/cgi_tester` through
+the real server: query, `PATH_INFO`, `HTTP_*`, POST and chunked bodies, 300 KB both
+ways, 502 / 302 / 404 / 403, no zombie left.
 
 ---
 
@@ -469,7 +477,7 @@ Two rules that matter more than the algorithm:
 
 ### Routing rules
 
-Decisions made with #10, checked by `tests/unit/routing.cpp`:
+Decisions checked by `tests/unit/routing.cpp`:
 
 - **`..` above `/` is 400**, as in nginx: `/uploads/../../etc/passwd` is refused while
   cleaning, before any location is matched. So are bad `%` escapes and escaped control
@@ -484,6 +492,8 @@ Decisions made with #10, checked by `tests/unit/routing.cpp`:
   whenever a root is set.
 - **`bodyLimit()` uses the same cleaned path**, so `/upload/../x` cannot borrow
   `/upload`'s larger limit.
+- **CGI comes after these checks**: a script in a location that refuses the method
+  gets 405, never runs. Missing script 404, not a readable regular file 403 (section 4).
 
 ### `root` semantics
 
@@ -545,6 +555,7 @@ src/
   config/  net/  http/  main.cpp                                           exists
 tests/
   configs/  valid/, invalid/ and warn/ fixtures
+  cgi/      scripts for the CGI checks; cgi_tester, tester: the 42 binaries
   unit/     config.cpp  matching.cpp  paths.cpp  listener.cpp  loop.cpp
             connection.cpp  http_request.cpp  handler.cpp
             http_response.cpp  uri.cpp  routing.cpp  cgi.cpp    - run by tests/run_tests.sh

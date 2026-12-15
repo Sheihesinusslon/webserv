@@ -69,11 +69,11 @@ static HandlerResult	ask(const RequestHandler &handler, const std::string &line)
 	return (send(handler, line + " HTTP/1.1\r\nHost: route.test\r\n\r\n"));
 }
 
-static void	testIssueExamples(const RequestHandler &handler)
+static void	testExamples(const RequestHandler &handler)
 {
 	HandlerResult	result;
 
-	std::cout << "-- issue #10 examples" << std::endl;
+	std::cout << "-- the routing examples" << std::endl;
 	check("/uploads/../../etc/passwd refused with 400",
 		hasStatus(ask(handler, "GET /uploads/../../etc/passwd"), "400 "));
 	result = ask(handler, "POST /files/a");
@@ -177,7 +177,7 @@ int	main(void)
 	}
 	RequestHandler	handler(config);
 
-	testIssueExamples(handler);
+	testExamples(handler);
 	testCleaning(handler);
 	testLocations(handler);
 	testMethods(handler);

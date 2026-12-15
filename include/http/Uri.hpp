@@ -12,8 +12,8 @@
 **
 ** Returns false (answer 400) for a bad %-escape, an escaped control byte
 ** (%00-%1F, %7F), or a ".." that would climb above "/". A trailing slash is
-** kept: it tells a folder from a file (#11). The query is left encoded, as
-** CGI expects it (QUERY_STRING).
+** kept: it tells a folder from a file. The query is left encoded, as CGI
+** expects it (QUERY_STRING).
 */
 bool	normalizeTarget(const std::string &target, std::string &path,
 			std::string &query);

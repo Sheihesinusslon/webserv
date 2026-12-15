@@ -8,7 +8,7 @@
 
 /*
 ** Where a request goes, worked out once by RequestHandler and handed to the
-** method handlers (GET #11, POST #13, DELETE #14, CGI #17).
+** method handlers (GET, POST, DELETE, CGI).
 **
 **   GET /cgi-bin/../cgi-bin/hello%20world.py?name=ana
 **     server    the block that answers webserv.test
