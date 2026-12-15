@@ -433,7 +433,8 @@ from a browser, GET and POST.
 1. **B** — `poll()` reports a listening socket is readable; `accept()` a client.
 2. **B** — `poll()` reports the client is readable; `recv()` into its input buffer.
 3. **C** — `feed()` the new bytes. At `HeadersDone`, `bodyLimit()` sets the location's
-   body limit before the body is read. Not complete yet? Return to the loop.
+   body limit before the body is read. Not complete yet? Return to the loop. Lines may
+   end with CRLF or a bare LF (RFC 9112 section 2.2, as nginx does; `nc` sends bare LF).
 4. **C** — normalise the target (`normalizeTarget()`, `Uri.hpp`): split off the query,
    percent-decode, resolve `.` / `..`. Bad input is 400. An absolute-form target
    (`GET http://host:8080/a HTTP/1.1`, RFC 9112 section 3.2.2) was already reduced to

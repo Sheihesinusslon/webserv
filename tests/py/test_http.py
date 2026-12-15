@@ -123,6 +123,13 @@ class Connections(ServerCase):
 				client.send(bytes([byte]))
 			self.assertAnswer(client.read_response(), 200)
 
+	def test_bare_lf_line_endings_as_nc_sends_them(self):
+		with Client(PORT) as client:
+			client.send(b"GET / HTTP/1.1\nHost: x\n\n")
+			self.assertAnswer(client.read_response(), 200)
+			client.send(b"POST / HTTP/1.1\nHost: x\nContent-Length: 2\n\nhi")
+			self.assertAnswer(client.read_response(), 200)
+
 	def test_head_gets_405_without_a_body(self):
 		with Client(PORT) as client:
 			head = client.request("HEAD")

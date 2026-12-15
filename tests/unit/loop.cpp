@@ -831,7 +831,7 @@ public:
 		else if (name == "noread")
 			shell(argv, "echo early");
 		else if (name == "detach")
-			shell(argv, "echo hi; exec >&-; sleep 30");
+			shell(argv, "echo hi; exec >&-; exec sleep 30");
 		return (result);	// "empty": no argv, cannot start
 	}
 
