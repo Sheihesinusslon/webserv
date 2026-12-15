@@ -10,7 +10,7 @@ the contracts between modules, and how each subject requirement maps to an owner
 | A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath; paths on disk checked at load, as warnings |
 | B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion, CGI scripts run through the same `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
 | C - http & handlers | **in progress** - request parser, response builder and error pages, routing and CGI done: every request is routed and refused, sent to a CGI script, or dispatched; the GET, POST and DELETE handlers are stubs answering 200 |
-| CGI | **done** - C describes the script as a `CgiJob`, B runs it (section 4); checked with `www/cgi-bin`, `tests/cgi_tester` and chunked bodies |
+| CGI | **done**, with the bonus *multiple CGI* - C describes the script as a `CgiJob`, B runs it (section 4); Python and PHP side by side, checked with `www/cgi-bin`, `tests/cgi_tester` and chunked bodies |
 | `www/` content | **done** - a demo tree for `config/default.conf`, see [www/README.md](../www/README.md) |
 | Python test suite | not started |
 
@@ -402,7 +402,29 @@ returns (`tests/configs/valid/cgi.conf`); the loop's tests run hand-made jobs th
 stand-in handler (`RequestHandler`'s methods are virtual for that);
 `tests/run_tests.sh` runs the scripts in `tests/cgi/` and `tests/cgi_tester` through
 the real server: query, `PATH_INFO`, `HTTP_*`, POST and chunked bodies, 300 KB both
-ways, 502 / 302 / 404 / 403, no zombie left.
+ways, 502 / 302 / 404 / 403, no zombie left. The PHP checks run when
+`/usr/bin/php-cgi` is installed and are skipped otherwise.
+
+**Several interpreters (bonus).** A location may list several `cgi_ext` lines; the
+extension of the script picks the interpreter, so nothing else changes per language.
+`config/default.conf` maps `.py` to `python3` and `.php` to `php-cgi`. PHP needs no
+special case in the server, but `php-cgi` is strict about its environment:
+
+- `REDIRECT_STATUS` must be set, or `php-cgi` refuses to run the script
+  (`cgi.force_redirect`, its protection against being called directly).
+- It opens the script from `SCRIPT_FILENAME`, not from `argv`. The relative name
+  (`hello.php`) works because the child is already in the script's directory.
+- It parses the query and a form body itself (`$_GET`, `$_POST`), from
+  `QUERY_STRING`, `CONTENT_TYPE` and `CONTENT_LENGTH`; a chunked upload reaches it as
+  a plain body with its de-chunked length.
+- `http_response_code()` and `header("Location: ...")` become `Status` and `Location`
+  lines; a fatal error becomes `Status: 500`. Its error messages go to stderr, which the
+  script shares with the server, so they end up in the server's log.
+
+Where `php-cgi` is not installed, `webserv -t` warns about the interpreter, and a
+`.php` request gets 502: the child cannot `execve` and writes nothing. The demo scripts
+`www/cgi-bin/hello.py` and `hello.php` show a form that posts to itself, so both run
+from a browser, GET and POST.
 
 ---
 

@@ -341,5 +341,5 @@ transport (status line, `Content-Length`, open or closed), not at the page conte
 keep-alive connection, 400 without `Host`, `SIGINT` -> 0, ports released, port
 conflict -> 1, out of memory, out of fds (`ulimit -n 16`, twenty clients: no busy loop,
 answers again afterwards), and CGI end to end with real scripts (`tests/cgi/`) and
-`tests/cgi_tester`: GET, POST, chunked, 300 KB through both pipes, no script or zombie
-left behind.
+`tests/cgi_tester`: GET, POST, chunked, 300 KB through both pipes, PHP next to Python
+when `php-cgi` is installed, no script or zombie left behind.

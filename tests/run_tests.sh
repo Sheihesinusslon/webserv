@@ -310,6 +310,22 @@ cgi_expect "cgi_tester POST"             "HELLO TESTER"               -d "hello 
 head -c 300000 /dev/urandom > "$CGI_TMP/in"
 curl -s --max-time 5 --data-binary @"$CGI_TMP/in" -o "$CGI_TMP/out" "$CGI/cat.py" 2>/dev/null
 if cmp -s "$CGI_TMP/in" "$CGI_TMP/out"; then ok "300 KB body echoed intact"; else ko "300 KB body echoed intact"; fi
+# a second interpreter in the same location (bonus: multiple CGI)
+if [ -x /usr/bin/php-cgi ]; then
+	cgi_expect "php: GET, query parsed"     "get.name=ana b"             "$CGI/info.php?name=ana%20b"
+	cgi_expect "php: path info"             "path_info=/x/y"             "$CGI/info.php/x/y"
+	cgi_expect "php: form POST parsed"      "post.name=bob"              -d "name=bob" "$CGI/info.php"
+	cgi_expect "php: chunked form POST"     "post.name=chunky"           -H "Transfer-Encoding: chunked" \
+		-d "name=chunky" "$CGI/info.php"
+	cgi_expect "php: status from the script" "HTTP/1.1 404"             "$CGI/info.php?status=404"
+	cgi_expect "php: Location: 302"         "Location: /elsewhere"       "$CGI/info.php?go=/elsewhere"
+	cgi_expect "php: fatal error: 500"      "HTTP/1.1 500"               "$CGI/fatal.php"
+	CONNECTS=$(curl -s -o /dev/null -o /dev/null --max-time 5 -w '%{num_connects} %{http_code} ' \
+		"$CGI/echo.py" "$CGI/info.php" 2>/dev/null)
+	if [ "$CONNECTS" = "1 200 0 200 " ]; then ok "python then php on one connection"; else ko "python then php on one connection ($CONNECTS)"; fi
+else
+	echo "SKIP php: /usr/bin/php-cgi not installed"
+fi
 if [ -z "$(ps -o pid= --ppid $SOCK_PID 2>/dev/null)" ]; then ok "no script left running"; else ko "no script left running"; fi
 if ps -o stat= --ppid $SOCK_PID 2>/dev/null | grep -q Z; then ko "no zombie"; else ok "no zombie"; fi
 if kill -0 $SOCK_PID 2>/dev/null; then ok "server keeps running"; else ko "server keeps running"; fi

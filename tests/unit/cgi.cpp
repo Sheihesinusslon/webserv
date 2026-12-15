@@ -319,6 +319,14 @@ static void	testHandle(const RequestHandler &handler)
 	checkEqual("SCRIPT_NAME", env(result.cgi, "SCRIPT_NAME"), "/cgi-bin/echo.py");
 	checkEqual("PATH_INFO", env(result.cgi, "PATH_INFO"), "/extra");
 	checkEqual("QUERY_STRING", env(result.cgi, "QUERY_STRING"), "a=1");
+	result = handle(handler, "GET /cgi-bin/info.php");
+	check("second interpreter, chosen by extension",
+		result.kind == HandlerResult::CgiPending
+		&& result.cgi.argv[0] == "/usr/bin/php-cgi"
+		&& result.cgi.argv[1] == "info.php");
+	checkEqual("php-cgi: SCRIPT_FILENAME", env(result.cgi, "SCRIPT_FILENAME"),
+		"info.php");
+	checkEqual("php-cgi: REDIRECT_STATUS", env(result.cgi, "REDIRECT_STATUS"), "200");
 	result = handle(handler, "GET /cgi-bin/../cgi-bin/echo.py");
 	check("path cleaned first", result.kind == HandlerResult::CgiPending
 		&& env(result.cgi, "SCRIPT_NAME") == "/cgi-bin/echo.py");
