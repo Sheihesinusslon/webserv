@@ -154,11 +154,8 @@ def build(method="GET", target="/", host="x", headers=(), body=b"",
 
 
 def chunked(data, size=5):
-	out = b""
-	for i in range(0, len(data), size):
-		part = data[i:i + size]
-		out += b"%x\r\n%s\r\n" % (len(part), part)
-	return out + b"0\r\n\r\n"
+	parts = [data[i:i + size] for i in range(0, len(data), size)]
+	return b"".join(b"%x\r\n%s\r\n" % (len(p), p) for p in parts) + b"0\r\n\r\n"
 
 
 class Client:
@@ -166,7 +163,7 @@ class Client:
 
 	def __init__(self, port, host="127.0.0.1", timeout=TIMEOUT):
 		self.sock = socket.create_connection((host, port), timeout=timeout)
-		self.buf = b""
+		self.buf = bytearray()
 
 	def send(self, data):
 		self.sock.sendall(data)
@@ -180,14 +177,16 @@ class Client:
 	def _take(self, size):
 		while len(self.buf) < size:
 			self._fill()
-		data, self.buf = self.buf[:size], self.buf[size:]
+		data = bytes(self.buf[:size])
+		del self.buf[:size]
 		return data
 
 	def read_response(self, head=False):
 		while b"\r\n\r\n" not in self.buf:
 			self._fill()
-		top, self.buf = self.buf.split(b"\r\n\r\n", 1)
-		lines = top.decode("latin-1").split("\r\n")
+		end = self.buf.index(b"\r\n\r\n")
+		lines = self.buf[:end].decode("latin-1").split("\r\n")
+		del self.buf[:end + 4]
 		match = re.fullmatch(r"HTTP/1\.1 (\d{3}) (.*)", lines[0])
 		if not match:
 			raise ValueError("bad status line: %r" % lines[0])
