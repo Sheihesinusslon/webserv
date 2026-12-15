@@ -91,6 +91,10 @@ expect_output "names the bad directive"  "autoindeks"               $CHECK tests
 expect_output "names the bad method"     "PATCH"                    $CHECK tests/configs/invalid/bad_method.conf
 expect_output "reports missing listen"   "no 'listen'"              $CHECK tests/configs/invalid/no_listen.conf
 expect_output "reports duplicate loc"    "duplicate location '/a'"  $CHECK tests/configs/invalid/duplicate_location.conf
+expect_output "relative interpreter"     "cgi interpreter must be an absolute path, got 'python3'" \
+	$CHECK tests/configs/invalid/cgi_relative_interpreter.conf
+expect_output "return only redirects"    "invalid redirect code '200'" \
+	$CHECK tests/configs/invalid/return_not_redirect.conf
 
 echo "-- server blocks must stay reachable"
 expect_output "duplicate server_name"    "duplicate server_name 'shop.test' on listener 0.0.0.0:8300" \
@@ -128,7 +132,7 @@ expect_output "missing upload_store"     "location /uploads: upload_store 'tests
 	$CHECK tests/configs/warn/upload_store_missing.conf
 expect_output "missing interpreter"      "cgi_ext .py '/no/such/python3' not found" \
 	$CHECK tests/configs/warn/cgi_missing.conf
-expect_output "interpreter not runnable" "cgi_ext .py 'tests/configs/valid/minimal.conf' is not executable" \
+expect_output "interpreter not runnable" "cgi_ext .py '/etc/hosts' is not executable" \
 	$CHECK tests/configs/warn/cgi_not_executable.conf
 if [ -z "$($CHECK tests/configs/warn/root_missing.conf 2>/dev/null)" ]; then
 	ok "warnings go to stderr"

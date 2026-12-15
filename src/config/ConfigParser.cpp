@@ -71,6 +71,13 @@ static bool	parseStatusCode(const std::string &text, int &out)
 	return (true);
 }
 
+// return only redirects: its second argument is always a Location.
+static bool	isRedirectCode(int code)
+{
+	return (code == 301 || code == 302 || code == 303 || code == 307
+		|| code == 308);
+}
+
 static bool	parseBool(const std::string &text, bool &out)
 {
 	if (text == "on")
@@ -478,6 +485,9 @@ bool	ConfigParser::applyLocationDirective(LocationConfig &location,
 		if (args[0].empty() || args[0][0] != '.')
 			return (failAt(line, "cgi extension must start with '.', got '"
 					+ args[0] + "'"));
+		if (args[1].empty() || args[1][0] != '/')
+			return (failAt(line, "cgi interpreter must be an absolute path, got '"
+					+ args[1] + "'"));
 		location.cgiExt[args[0]] = args[1];
 		return (true);
 	}
@@ -485,8 +495,10 @@ bool	ConfigParser::applyLocationDirective(LocationConfig &location,
 	{
 		if (!needArgs(name, args, 2, 2, line))
 			return (false);
-		if (!parseStatusCode(args[0], location.redirectCode))
-			return (failAt(line, "invalid redirect code '" + args[0] + "'"));
+		if (!parseStatusCode(args[0], location.redirectCode)
+			|| !isRedirectCode(location.redirectCode))
+			return (failAt(line, "invalid redirect code '" + args[0]
+					+ "', expected 301, 302, 303, 307 or 308"));
 		location.redirectTarget = args[1];
 		return (true);
 	}

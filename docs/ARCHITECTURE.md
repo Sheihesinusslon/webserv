@@ -518,6 +518,12 @@ Decisions baked in:
 - Body sizes are **plain bytes**, no `1m` / `10M` suffixes.
 - Presence of `upload_store` means uploads are authorised; there is no separate toggle.
 - `error_page` takes **one code per directive**.
+- `return` only redirects: the code must be 301, 302, 303, 307 or 308, and the second
+  argument is the `Location`. nginx also allows `return 200 text`; the subject asks
+  only for redirection.
+- A `cgi_ext` interpreter must be an **absolute path**. The script runs in its own
+  directory (the child `chdir`s there before `execve`), so a relative interpreter
+  would be looked up from the wrong place, and there is no `getcwd` to fix it up.
 
 ---
 
