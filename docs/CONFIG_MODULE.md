@@ -29,6 +29,7 @@ How `config/default.conf` becomes a `Config` object tree.
   +-------------------+
   | Config            |  normalizeNames() -> resolveListens()
   |                   |  -> validate() -> inherit() -> collectListeners()
+  |                   |  -> checkPaths()
   +-------------------+
           |
           v
@@ -36,6 +37,8 @@ How `config/default.conf` becomes a `Config` object tree.
 ```
 
 Any step can fail: it sets `error()` and `main` exits 1. Nothing throws.
+The exception is `checkPaths()`: it never fails, it only adds to `warnings()`
+(see *Paths on disk* below).
 
 The tokenizer and parser are **stack temporaries** — they die when `load()` returns.
 Only `Config` survives.
@@ -212,3 +215,36 @@ check the result is still inside `root`. Escapes return `""` -> caller answers *
 > `location /assets { root www/site/assets; }`.
 
 ---
+
+## Paths on disk
+
+At the end of `load()`, `checkPaths()` checks that the paths the config names exist.
+A problem is a **warning**: `load()` still succeeds, and `main` prints each entry of
+`warnings()` on stderr, for a normal run as well as for `-t` and `-T`.
+
+| directive | must be | checked with |
+|---|---|---|
+| `root` (server, and a location that sets its own) | a directory, readable | `stat`, `access(R_OK \| X_OK)` |
+| `upload_store` | a directory, writable | `stat`, `access(W_OK \| X_OK)` |
+| `error_page` | a regular file, readable | `stat`, `access(R_OK)` |
+| `cgi_ext` interpreter | a regular file, executable | `stat`, `access(X_OK)` |
+
+```
+webserv: warning: config/default.conf: server webserv.test, location /kapouet: root '/tmp/www' not found
+webserv: warning: config/default.conf: server webserv.test: error_page 404 'www/errors/404.html' not found
+```
+
+A server is named by its first `server_name`, or by its first listener when it has
+none (`server 0.0.0.0:8601`). A location that inherits its `root` is not reported
+again: the server's warning already covers it. Relative paths are checked against the
+directory `webserv` is started from.
+
+**Why a warning and not an error.** nginx does the same: `nginx -t` accepts a missing
+`root` or `error_page` and the problem only shows when a request arrives. The handlers
+must cope with a missing path at request time anyway, because a file can disappear
+after startup: a missing root gives 404, a missing `error_page` falls back to the
+built-in page (`ErrorPage.cpp` already does), and a missing interpreter fails only
+that CGI request. Rejecting the config would also stop
+the server from starting over one optional path, such as `php-cgi` not being installed
+on the evaluation machine.
+

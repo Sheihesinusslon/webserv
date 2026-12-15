@@ -50,6 +50,15 @@ static bool	parseArgs(int argc, char **argv, RunMode &mode, std::string &path)
 	return (true);
 }
 
+static void	printWarnings(const Config &config)
+{
+	std::size_t	i;
+
+	for (i = 0; i < config.warnings().size(); i++)
+		std::cerr << WEBSERV_NAME << ": warning: " << config.warnings()[i]
+			<< std::endl;
+}
+
 static int	checkConfig(const Config &config, const std::string &path, bool dump)
 {
 	if (dump)
@@ -88,6 +97,7 @@ static int	webserv(int argc, char **argv)
 		std::cerr << WEBSERV_NAME << ": " << config.error() << std::endl;
 		return (1);
 	}
+	printWarnings(config);
 	if (mode != RunServer)
 		return (checkConfig(config, configPath, mode == DumpConfig));
 	return (runServer(config));

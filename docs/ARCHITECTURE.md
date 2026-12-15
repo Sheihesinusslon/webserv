@@ -7,10 +7,10 @@ the contracts between modules, and how each subject requirement maps to an owner
 
 | part | state |
 |---|---|
-| A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath |
+| A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath; paths on disk checked at load, as warnings |
 | B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion, CGI jobs run through the same `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
-| C - http & handlers | **in progress** - request parser (`HttpRequest`) and response builder with default error pages (`HttpResponse`) done; B/C contract (`RequestHandler`) still answers with stubs that do not use the builder yet; handlers not started |
-| CGI | **both sides built, not wired** - C describes the script as a `CgiJob`, B runs it (section 4). B: the loop runs jobs. C: finding the script, the environment, parsing the output, `finishCgi()`. Still to do once `handle()` routes requests: returning `CgiPending` from it |
+| C - http & handlers | **in progress** - request parser (#7), response builder and error pages (#8), routing (#10) done: every request is routed and refused or dispatched; the method handlers (GET, POST, DELETE, CGI) are stubs answering 200 |
+| CGI | **both sides built, not wired** - C describes the script as a `CgiJob`, B runs it (section 4). B: the loop runs jobs. C: finding the script, the environment, parsing the output, `finishCgi()`. Still to do: returning `CgiPending` from `handle()` |
 | `www/` content + Python test suite | not started |
 
 ---
@@ -102,6 +102,7 @@ Turns the config file into an immutable in-memory model and answers routing ques
 | Deduplicating `listen` into unique `host:port` listeners | |
 | `matchServer()` and `matchLocation()` resolution | |
 | `resolvePath()` - URL to filesystem path, plus containment check | |
+| Checking at load that configured paths exist | |
 
 - **Input:** a file path.
 - **Output:** an object graph that B and C query, read-only, for the process lifetime.
@@ -191,6 +192,10 @@ handling. Those belong to C's static-file handler.
 
 `load()` returns `false` and fills `Config::error()` rather than throwing, so a bad
 config can never take the process down.
+
+A path that is missing on disk (`root`, `upload_store`, `error_page`, a CGI interpreter)
+is not an error: `load()` succeeds and lists it in `Config::warnings()`, which `main`
+prints on stderr. See CONFIG_MODULE.md, *Paths on disk*.
 
 A listener maps to a **list** of candidate server blocks, not one: several `server`
 blocks may share a `host:port`. B binds the keys; C resolves the value list per request
@@ -399,13 +404,16 @@ and `timeout()` still return placeholder answers.
 2. **B** — `poll()` reports the client is readable; `recv()` into its input buffer.
 3. **C** — `feed()` the new bytes. At `HeadersDone`, `bodyLimit()` sets the location's
    body limit before the body is read. Not complete yet? Return to the loop.
-4. **C** — normalise the URI: strip the query string, percent-decode, resolve `.` / `..`.
+4. **C** — normalise the target (`normalizeTarget()`, `Uri.hpp`): split off the query,
+   percent-decode, resolve `.` / `..`. Bad input is 400.
 5. **A** — resolve `host:port` + `Host` to a `ServerConfig`, then the normalised path to
-   a `LocationConfig`, then `resolvePath()` to a filesystem path.
-6. **C** — enforce the location's rules: allowed method (405), body size (413),
-   redirect (301), empty path from `resolvePath()` (403).
-7. **C** — run the handler: read a file, generate an autoindex page, store an upload,
-   delete a file, or start a CGI.
+   a `LocationConfig` (none: 404).
+6. **C** — enforce the location's rules, in this order: redirect (its `return` code,
+   with `Location`), allowed method (405, with `Allow`), then `resolvePath()` (empty: 403).
+   The body limit (413) was already applied at `HeadersDone`.
+7. **C** — dispatch with a `Route` (`Route.hpp`) to the handler: a `cgi_ext` match starts
+   a CGI, otherwise GET reads a file or lists a folder, POST stores an upload, DELETE
+   deletes a file.
 8. **C** — serialize status line, headers, and body into one buffer.
 9. **B** — `poll()` reports the client is writable; `send()` part of the buffer.
    Repeat until drained.
@@ -457,6 +465,24 @@ Two rules that matter more than the algorithm:
   also matches `/assetsfoo`. Requiring the match to end at a `/` or end-of-string avoids
   that surprise. It deviates from nginx; nothing in the evaluation tests it.
 
+### Routing rules
+
+Decisions made with #10, checked by `tests/unit/routing.cpp`:
+
+- **`..` above `/` is 400**, as in nginx: `/uploads/../../etc/passwd` is refused while
+  cleaning, before any location is matched. So are bad `%` escapes and escaped control
+  bytes (`%00`-`%1F`, `%7F`).
+- **A location without `allow_methods` accepts GET only.** Forgetting the line makes a
+  location read-only, never writable. nginx allows every method there, but has no
+  DELETE handler; this server will.
+- **HEAD is allowed only where it is listed.** `allow_methods` does not accept `HEAD`
+  today, so HEAD always gets 405, as the 42 tester expects for `/`.
+- **A location without `root` is not refused with 403.** `route.file` is then empty and
+  the method handler decides (GET: 404; POST uses `upload_store`). The 403 check runs
+  whenever a root is set.
+- **`bodyLimit()` uses the same cleaned path**, so `/upload/../x` cannot borrow
+  `/upload`'s larger limit.
+
 ### `root` semantics
 
 The subject's example is **alias** semantics, not nginx's `root`:
@@ -503,16 +529,17 @@ include/
   net/      Socket.hpp  EventLoop.hpp  Connection.hpp                  (B)   exists
   http/     HttpRequest.hpp  RequestHandler.hpp  HttpResponse.hpp    (C)   exists
             HttpStatus.hpp  ErrorPage.hpp  HttpUtils.hpp  FileUtils.hpp
+            Uri.hpp  Route.hpp
             Cgi.hpp        CgiTarget, environment, output parsing    (C)   exists
   net/      CgiProcess.hpp running a CgiJob: pipes, fork, kill, reap (B)   exists
   bonus/    bonus-only headers
 src/
   config/  net/  http/  main.cpp                                           exists
 tests/
-  configs/  valid/ and invalid/ fixtures
+  configs/  valid/, invalid/ and warn/ fixtures
   unit/     config.cpp  matching.cpp  paths.cpp  listener.cpp  loop.cpp
             connection.cpp  http_request.cpp  handler.cpp
-            http_response.cpp  cgi.cpp                     - run by tests/run_tests.sh
+            http_response.cpp  uri.cpp  routing.cpp  cgi.cpp    - run by tests/run_tests.sh
 ```
 
 `Listener` lives in `config/`, not `net/`: A produces it, B only consumes it. Keeping it
@@ -522,8 +549,8 @@ on A's side means B depends on A's headers and never the reverse.
 
 ```
 ./webserv [file]        run: bind every listener, serve
-./webserv -t [file]     test the config: verdict on stderr, exit 0 / 1       (nginx -t)
-./webserv -T [file]     test and dump: config on stdout, verdict on stderr  (nginx -T)
+./webserv -t [file]     test the config: warnings and verdict on stderr, exit 0 / 1  (nginx -t)
+./webserv -T [file]     test and dump: config on stdout, verdict on stderr         (nginx -T)
 ```
 
 Split the Makefile source list per owner so three people adding files never collide on

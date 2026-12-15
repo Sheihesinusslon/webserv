@@ -35,7 +35,8 @@ SRC_HTTP = \
 	http/HttpResponse.cpp \
 	http/HttpStatus.cpp \
 	http/HttpUtils.cpp \
-	http/RequestHandler.cpp
+	http/RequestHandler.cpp \
+	http/Uri.cpp
 
 SRC = \
 	main.cpp \

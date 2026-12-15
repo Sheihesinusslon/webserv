@@ -1,0 +1,1 @@
+gallery file one — used to test autoindex under /assets/gallery/

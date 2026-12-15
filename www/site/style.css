@@ -1,0 +1,16 @@
+body {
+	font-family: sans-serif;
+	max-width: 40rem;
+	margin: 2rem auto;
+	line-height: 1.5;
+	color: #1a1a1a;
+	background: #f4f1ea;
+}
+
+h1 {
+	color: #0b5c4d;
+}
+
+code {
+	font-size: 0.9em;
+}
