@@ -430,8 +430,8 @@ void	EventLoop::endCgi(Connection &connection, CgiOutcome outcome)
 			outcome = CgiCrashed;
 		else if (state == CgiProcess::Running)
 		{
-			_orphans.push_back(cgi.get());
-			cgi.release();
+			_orphans.push_back(NULL);	// may throw: cgi still owns the script
+			_orphans.back() = cgi.release();
 		}
 	}
 	cgi.reset();	// a timed-out script is killed and reaped
