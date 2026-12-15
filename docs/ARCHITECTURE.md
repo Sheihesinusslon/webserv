@@ -405,7 +405,9 @@ and `timeout()` still return placeholder answers.
 3. **C** — `feed()` the new bytes. At `HeadersDone`, `bodyLimit()` sets the location's
    body limit before the body is read. Not complete yet? Return to the loop.
 4. **C** — normalise the target (`normalizeTarget()`, `Uri.hpp`): split off the query,
-   percent-decode, resolve `.` / `..`. Bad input is 400.
+   percent-decode, resolve `.` / `..`. Bad input is 400. An absolute-form target
+   (`GET http://host:8080/a HTTP/1.1`, RFC 9112 section 3.2.2) was already reduced to
+   `/a` by the parser, and its `host:8080` replaces the `Host` header.
 5. **A** — resolve `host:port` + `Host` to a `ServerConfig`, then the normalised path to
    a `LocationConfig` (none: 404).
 6. **C** — enforce the location's rules, in this order: redirect (its `return` code,
