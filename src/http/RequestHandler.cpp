@@ -1,6 +1,7 @@
 #include "http/RequestHandler.hpp"
 #include "http/Cgi.hpp"
 #include "http/ErrorPage.hpp"
+#include "http/FileUtils.hpp"
 #include "http/HttpResponse.hpp"
 #include "http/HttpUtils.hpp"
 #include "http/Uri.hpp"
@@ -92,15 +93,25 @@ static HandlerResult	refuse(int status, const HttpRequest &request,
 	return (finish(response, request, closeAfter(request)));
 }
 
-// True when the file's extension has a cgi_ext interpreter in this location.
-static bool	isCgi(const Route &route)
+// A CGI request runs only an existing, readable regular file. Without a root
+// there are no files, as for GET: 404.
+static HandlerResult	startCgi(const HttpRequest &request, const Client &client,
+							const Route &route, const CgiTarget &target)
 {
-	size_t	slash = route.path.rfind('/');
-	size_t	dot = route.path.rfind('.');
+	HandlerResult	result;
+	int				status;
 
-	if (dot == std::string::npos || dot < slash)
-		return (false);
-	return (!route.location->cgiInterpreter(route.path.substr(dot)).empty());
+	if (route.location->root.empty())
+		status = 404;
+	else if (target.scriptPath.empty())
+		status = 403;
+	else
+		status = checkFile(target.scriptPath);
+	if (status != 0)
+		return (refuse(status, request, route));
+	result.kind = HandlerResult::CgiPending;
+	result.cgi = makeCgiJob(target, request, client);
+	return (result);
 }
 
 // Placeholder answer for a worker that does not exist yet.
@@ -112,17 +123,20 @@ static HandlerResult	stub(const HttpRequest &request)
 	return (finish(response, request, closeAfter(request)));
 }
 
-// Step 5: hand the request to the worker for its method. Each worker's issue
-// replaces its line; until then they answer 200 so the loop tests stay real.
-static HandlerResult	dispatch(const HttpRequest &request, const Route &route)
+// Step 5: hand the request to the worker for its method. Until a worker
+// exists, it answers 200 so the loop tests stay real.
+static HandlerResult	dispatch(const HttpRequest &request, const Client &client,
+							const Route &route)
 {
-	if (isCgi(route))
-		return (stub(request));				// CGI, #17
+	CgiTarget	target;
+
+	if (findCgiTarget(*route.location, route.path, route.query, target))
+		return (startCgi(request, client, route, target));
 	if (request.method() == METHOD_GET)
-		return (stub(request));				// static files, #11
+		return (stub(request));				// static files
 	if (request.method() == METHOD_POST)
-		return (stub(request));				// uploads, #13
-	return (stub(request));					// DELETE, #14
+		return (stub(request));				// uploads
+	return (stub(request));					// DELETE
 }
 
 HandlerResult::HandlerResult() : kind(Respond), close(true)
@@ -204,7 +218,7 @@ HandlerResult	RequestHandler::handle(const HttpRequest &request,
 	int		status = findRoute(request, client, route);	// steps 1 to 4
 	if (status != 0)
 		return (refuse(status, request, route));
-	return (dispatch(request, route));					// step 5
+	return (dispatch(request, client, route));					// step 5
 }
 
 HandlerResult	RequestHandler::timeout(const HttpRequest &request,

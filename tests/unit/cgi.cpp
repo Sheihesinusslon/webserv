@@ -293,22 +293,72 @@ static void	testFinish(const RequestHandler &handler)
 		&& bodyOf(result.response).empty());
 }
 
+// handle() on a request to cgi.test (tests/configs/valid/cgi.conf).
+static HandlerResult	handle(const RequestHandler &handler, const std::string &line)
+{
+	HttpRequest	request;
+	Client		c;
+
+	c.local = Listener("127.0.0.1", 8930);
+	c.peer = Listener("127.0.0.1", 40000);
+	feed(request, line + " HTTP/1.1\r\nHost: cgi.test\r\n\r\n");
+	return (handler.handle(request, c));
+}
+
+static void	testHandle(const RequestHandler &handler)
+{
+	HandlerResult	result;
+
+	std::cout << "-- handle() starts a script" << std::endl;
+	result = handle(handler, "GET /cgi-bin/echo.py/extra?a=1");
+	check("CgiPending", result.kind == HandlerResult::CgiPending);
+	check("argv: interpreter, then script", result.cgi.argv.size() == 2
+		&& result.cgi.argv[0] == "/usr/bin/python3"
+		&& result.cgi.argv[1] == "echo.py");
+	checkEqual("runs in the script's dir", result.cgi.dir, "tests/cgi");
+	checkEqual("SCRIPT_NAME", env(result.cgi, "SCRIPT_NAME"), "/cgi-bin/echo.py");
+	checkEqual("PATH_INFO", env(result.cgi, "PATH_INFO"), "/extra");
+	checkEqual("QUERY_STRING", env(result.cgi, "QUERY_STRING"), "a=1");
+	result = handle(handler, "GET /cgi-bin/../cgi-bin/echo.py");
+	check("path cleaned first", result.kind == HandlerResult::CgiPending
+		&& env(result.cgi, "SCRIPT_NAME") == "/cgi-bin/echo.py");
+	result = handle(handler, "GET /cgi-bin/missing.py");
+	check("missing script: 404", result.kind == HandlerResult::Respond
+		&& startsWith(result.response, "HTTP/1.1 404 "));
+	result = handle(handler, "GET /cgi-bin/dir.py/x");
+	check("a directory is not a script: 403",
+		startsWith(result.response, "HTTP/1.1 403 "));
+	result = handle(handler, "GET /noroot/echo.py");
+	check("location without root: 404",
+		startsWith(result.response, "HTTP/1.1 404 "));
+	result = handle(handler, "DELETE /cgi-bin/echo.py");
+	check("method not allowed: 405 before the script",
+		startsWith(result.response, "HTTP/1.1 405 "));
+	result = handle(handler, "GET /cgi-bin/youpi.bla");
+	check("extension without cgi_ext: not CGI",
+		result.kind == HandlerResult::Respond);
+}
+
 int	main(void)
 {
 	Config	config;
+	Config	cgiConfig;
 
-	if (!config.load("tests/configs/valid/handler.conf"))
+	if (!config.load("tests/configs/valid/handler.conf")
+		|| !cgiConfig.load("tests/configs/valid/cgi.conf"))
 	{
-		std::cout << "KO   load handler.conf: " << config.error() << std::endl;
+		std::cout << "KO   load handler.conf / cgi.conf" << std::endl;
 		return (1);
 	}
 	RequestHandler	handler(config);
+	RequestHandler	cgiHandler(cgiConfig);
 
 	testFindTarget();
 	testJob();
 	testJobGet();
 	testParse();
 	testFinish(handler);
+	testHandle(cgiHandler);
 	std::cout << "unit passed: " << g_passed << "   failed: " << g_failed
 		<< std::endl;
 	return (g_failed == 0 ? 0 : 1);

@@ -5,7 +5,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-int	readFile(const std::string &path, std::string &content)
+int	checkFile(const std::string &path)
 {
 	struct stat	info;
 
@@ -18,6 +18,15 @@ int	readFile(const std::string &path, std::string &content)
 	// a directory is not a page, and opening a FIFO would block the server
 	if (!S_ISREG(info.st_mode) || access(path.c_str(), R_OK) != 0)
 		return (403);
+	return (0);
+}
+
+int	readFile(const std::string &path, std::string &content)
+{
+	int	status = checkFile(path);
+
+	if (status != 0)
+		return (status);
 
 	std::ifstream	file(path.c_str(), std::ios::in | std::ios::binary);
 	if (!file)
