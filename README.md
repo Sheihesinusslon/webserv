@@ -26,7 +26,7 @@ make bonus    # builds ./webserv_bonus
 make clean    # removes object files
 make fclean   # removes object files and binaries
 make re       # fclean + all
-make test     # builds and runs tests/run_tests.sh
+make test     # builds and runs tests/run_tests.py (Python 3, standard library only)
 ```
 
 The project is compiled with `c++ -Wall -Wextra -Werror -std=c++98`
@@ -66,7 +66,7 @@ TODO
 │   └── bonus/        bonus-only headers
 ├── src/              mandatory sources
 │   └── bonus/        bonus-only sources
-├── tests/            test scripts and the provided testers
+├── tests/            test suite (run_tests.py), unit tests and the provided testers
 └── docs/             subject and reference material
 ```
 
