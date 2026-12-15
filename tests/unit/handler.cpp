@@ -85,8 +85,8 @@ static void	testDefaults(void)
 	std::cout << "-- result defaults" << std::endl;
 	check("a fresh result is a response", result.kind == HandlerResult::Respond);
 	check("and closes by default", result.close);
-	check("no CGI pid", result.cgi.pid == -1);
-	check("no CGI fds", result.cgi.input == -1 && result.cgi.output == -1);
+	check("no CGI job", result.cgi.argv.empty() && result.cgi.env.empty()
+		&& result.cgi.dir.empty());
 }
 
 static void	testBodyLimit(const RequestHandler &handler)
@@ -181,10 +181,14 @@ static void	testFinishCgi(const RequestHandler &handler)
 
 	std::cout << "-- finishCgi" << std::endl;
 	drive(request, handler, client, "GET /cgi HTTP/1.1\r\nHost: big.test\r\n\r\n");
-	result = handler.finishCgi(request, client, "", true);
+	result = handler.finishCgi(request, client, "", CgiTimedOut);
 	check("timed out script: a response", result.kind == HandlerResult::Respond);
 	check("timed out script: 504", startsWith(result.response, "HTTP/1.1 504 "));
-	result = handler.finishCgi(request, client, "", false);
+	result = handler.finishCgi(request, client, "", CgiNotStarted);
+	check("script not started: 500", startsWith(result.response, "HTTP/1.1 500 "));
+	result = handler.finishCgi(request, client, "", CgiCrashed);
+	check("crashed script: 502", startsWith(result.response, "HTTP/1.1 502 "));
+	result = handler.finishCgi(request, client, "", CgiExited);
 	check("script with no output: 502", startsWith(result.response, "HTTP/1.1 502 "));
 	check("keeps the request's keep-alive", !result.close);
 }

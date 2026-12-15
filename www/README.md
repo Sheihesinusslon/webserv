@@ -1,8 +1,9 @@
 # Demo content for `config/default.conf`
 
-This tree is what GET / POST / DELETE / CGI will open once those handlers exist.
-Requests are already routed (#10); the method handlers are still stubs, so these
-files are not served yet.
+This tree is what GET / POST / DELETE / CGI open. Requests are routed and the
+scripts in `www/cgi-bin/` run (`hello.php` needs `/usr/bin/php-cgi`).
+The GET, POST and DELETE handlers are still stubs, so the other files are not
+served yet.
 
 Paths follow **alias** semantics: the location prefix is stripped, then `root` is
 prepended. So `location /assets` with inherited `root www/site` maps
@@ -16,7 +17,8 @@ prepended. So `location /assets` with inherited `root www/site` maps
 | `GET /assets/gallery/` | listing of `www/site/gallery/` (autoindex) |
 | `GET /` on second.test | `www/second/index.html` |
 | `GET /api/status.json` | `www/second/api/status.json` |
-| `GET /cgi-bin/hello.py` | `www/cgi-bin/hello.py` |
+| `/cgi-bin/hello.py` | `www/cgi-bin/hello.py`: a form that posts to itself (Python) |
+| `/cgi-bin/hello.php` | `www/cgi-bin/hello.php`: the same in PHP |
 | POST store for `/uploads` | `www/uploads/` |
 | `error_page` 403–500 | `www/errors/*.html` |
 

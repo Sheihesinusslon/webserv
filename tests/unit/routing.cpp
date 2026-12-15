@@ -69,11 +69,11 @@ static HandlerResult	ask(const RequestHandler &handler, const std::string &line)
 	return (send(handler, line + " HTTP/1.1\r\nHost: route.test\r\n\r\n"));
 }
 
-static void	testIssueExamples(const RequestHandler &handler)
+static void	testExamples(const RequestHandler &handler)
 {
 	HandlerResult	result;
 
-	std::cout << "-- issue #10 examples" << std::endl;
+	std::cout << "-- the routing examples" << std::endl;
 	check("/uploads/../../etc/passwd refused with 400",
 		hasStatus(ask(handler, "GET /uploads/../../etc/passwd"), "400 "));
 	result = ask(handler, "POST /files/a");
@@ -134,8 +134,8 @@ static void	testMethods(const RequestHandler &handler)
 static void	testDispatch(const RequestHandler &handler)
 {
 	std::cout << "-- dispatch and root" << std::endl;
-	check("CGI extension reaches its handler",
-		hasStatus(ask(handler, "GET /cgi-bin/run.py?x=1"), "200 "));
+	check("CGI extension reaches its handler: no such script, 404",
+		hasStatus(ask(handler, "GET /cgi-bin/run.py?x=1"), "404 "));
 	check("other files in /cgi-bin too",
 		hasStatus(ask(handler, "GET /cgi-bin/readme.txt"), "200 "));
 	check("no root: no 403, the handler decides",
@@ -177,7 +177,7 @@ int	main(void)
 	}
 	RequestHandler	handler(config);
 
-	testIssueExamples(handler);
+	testExamples(handler);
 	testCleaning(handler);
 	testLocations(handler);
 	testMethods(handler);

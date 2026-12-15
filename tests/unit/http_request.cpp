@@ -71,6 +71,31 @@ static void	testRequestLineAndHeaders(void)
 	check("GET completes after resume", req.feed(NULL, 0) == HttpRequest::Complete);
 }
 
+static void	testAbsoluteForm(void)
+{
+	HttpRequest		req;
+	std::string		raw = "GET HTTP://Other.test:8080/a%20b?x=1 HTTP/1.1\r\n"
+		"Host: ignored.test\r\n\r\n";
+
+	std::cout << "-- absolute-form target" << std::endl;
+	check("accepted", req.feed(raw.data(), raw.size()) == HttpRequest::HeadersDone);
+	check("target is the path and query", req.target() == "/a%20b?x=1");
+	check("the target's host replaces Host",
+		req.header("host") == "Other.test:8080");
+	check("no path: /", statusOf("GET http://a HTTP/1.1\r\n\r\n", 0) == 0);
+	check("no Host header needed", statusOf("GET http://a/x HTTP/1.1\r\n\r\n", 0) == 0);
+	check("empty host: 400", statusOf("GET http:///x HTTP/1.1\r\nHost: a\r\n\r\n",
+		0) == 400);
+	check("user info: 400", statusOf("GET http://u@a/ HTTP/1.1\r\nHost: a\r\n\r\n",
+		0) == 400);
+	check("other scheme: 400", statusOf("GET ftp://a/ HTTP/1.1\r\nHost: a\r\n\r\n",
+		0) == 400);
+	req.reset();
+	raw = "GET /b HTTP/1.1\r\nHost: next.test\r\n\r\n";
+	req.feed(raw.data(), raw.size());
+	check("forgotten by reset()", req.header("host") == "next.test");
+}
+
 static void	testPauseBeforeBody(void)
 {
 	HttpRequest	req;
@@ -215,6 +240,7 @@ static void	testErrors(void)
 int	main(void)
 {
 	testRequestLineAndHeaders();
+	testAbsoluteForm();
 	testPauseBeforeBody();
 	testSplitAnywhere();
 	testPipelining();

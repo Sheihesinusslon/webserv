@@ -8,10 +8,11 @@ the contracts between modules, and how each subject requirement maps to an owner
 | part | state |
 |---|---|
 | A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath; paths on disk checked at load, as warnings |
-| B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion. Still to do: CGI pipes in `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
-| C - http & handlers | **in progress** - request parser (#7), response builder and error pages (#8), routing (#10) done: every request is routed and refused or dispatched; the method handlers (GET, POST, DELETE, CGI) are stubs answering 200 |
-| CGI | not started |
-| `www/` content + Python test suite | not started |
+| B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion, CGI scripts run through the same `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
+| C - http & handlers | **in progress** - request parser, response builder and error pages, routing and CGI done: every request is routed and refused, sent to a CGI script, or dispatched; the GET, POST and DELETE handlers are stubs answering 200 |
+| CGI | **done**, with the bonus *multiple CGI* - C describes the script as a `CgiJob`, B runs it (section 4); Python and PHP side by side, checked with `www/cgi-bin`, `tests/cgi_tester` and chunked bodies |
+| `www/` content | **done** - a demo tree for `config/default.conf`, see [www/README.md](../www/README.md) |
+| Python test suite | not started |
 
 ---
 
@@ -125,7 +126,7 @@ Owns every file descriptor in the process.
 | Partial reads and partial writes | |
 | Client disconnects, idle timeouts, fd exhaustion | |
 | Signals: clean exit on `SIGINT`/`SIGTERM`, `SIGPIPE` ignored | |
-| Registering CGI pipe fds into the *same* poll set | Building the CGI process or env |
+| Running a CGI job: `pipe`, `fork`, `execve`, its pipes in the *same* poll set, kill, `waitpid` | Which script runs, its environment, its output |
 
 - **Input:** the listener list from A.
 - **Output:** complete request byte buffers to C; drains C's response buffers back out.
@@ -146,6 +147,7 @@ Owns the protocol and the decision of what to do with a request.
 | GET, static files, MIME types, autoindex listing | |
 | POST uploads (`multipart/form-data`), DELETE, redirects | |
 | URI normalisation *before* matching (see section 6) | |
+| CGI: which script, its environment (`CgiJob`), parsing its output | Pipes, processes (B runs the job) |
 
 - **Input:** a byte buffer plus the resolved `ServerConfig` / `LocationConfig`.
 - **Output:** a fully serialized response buffer.
@@ -215,7 +217,7 @@ size_t         RequestHandler::bodyLimit(const HttpRequest &, const Client &) co
 HandlerResult  RequestHandler::handle(const HttpRequest &, const Client &) const;
 HandlerResult  RequestHandler::timeout(const HttpRequest &, const Client &) const;
 HandlerResult  RequestHandler::finishCgi(const HttpRequest &, const Client &,
-                                         const std::string &output, bool timedOut) const;
+                                         const std::string &output, CgiOutcome) const;
 ```
 
 **What B passes in**
@@ -232,7 +234,7 @@ HandlerResult  RequestHandler::finishCgi(const HttpRequest &, const Client &,
 | `kind` | fields | B does |
 |---|---|---|
 | `Respond` | `response`: status line, headers and body, serialized; `close`: close once sent | append `response` to `_out`; if `close`, `markClose()`; otherwise keep the connection for the next request |
-| `CgiPending` | `cgi`: `pid`, `input` (script's stdin, `-1` if no body), `output` (script's stdout) | poll the pipes, then call `finishCgi()`, which always returns `Respond` |
+| `CgiPending` | `cgi`: a `CgiJob` - `argv`, `env`, `dir` (plain data, no fd) | run the job, poll its pipes, then call `finishCgi()`, which always returns `Respond` |
 
 `response` is plain bytes, not an `HttpResponse`: C serializes with
 `HttpResponse::buffer()` and B never needs the type. `close` is C's decision because it
@@ -264,7 +266,7 @@ if (s == HttpRequest::Complete || s == HttpRequest::Error)
 After `Complete`, `feed()` ignores new bytes. Take what followed the request with
 `takeLeftover()` (pipelining), then `reset()` and feed it back for the next request.
 While a response is still pending B does not read from that client, so new bytes wait
-in the kernel (back-pressure); a pending CGI must count the same way (#18).
+in the kernel (back-pressure); a running CGI counts the same way.
 
 #### A request that never finishes
 
@@ -280,35 +282,149 @@ Note for C: the request may be only half received, possibly without headers, so
 For a static file, `handle()` builds the whole response and returns it. For CGI it
 cannot: the script runs as a separate process and its output arrives later, through a
 pipe. Waiting for it inside `handle()` would block the server, which is forbidden. So
-`handle()` starts the script and returns `CgiPending`; B moves the bytes; `finishCgi()`
-turns the script's output into the response.
+`handle()` only *describes* the script and returns `CgiPending`; B runs it and moves the
+bytes; `finishCgi()` turns the script's output into the response.
+
+```cpp
+struct CgiJob                   // plain data: no fd, no pid
+{
+    std::vector<std::string> argv;  // { interpreter, script path }
+    std::vector<std::string> env;   // "NAME=value", RFC 3875
+    std::string              dir;   // the child chdirs here before execve
+};                                  // stdin is request.body(), already de-chunked
+
+enum CgiOutcome { CgiExited, CgiCrashed, CgiTimedOut, CgiNotStarted };
+```
 
 ```
-  C  handle()       pipe + fork + execve, both fds O_NONBLOCK | FD_CLOEXEC,
-                    child's ends closed                  -> CgiPending{pid, input, output}
-  B  same poll()    input  POLLOUT -> write request.body(), close input after the last byte
-                    output POLLIN  -> read into a buffer on the Connection until read() <= 0
-  B  EOF            close output, waitpid(pid)           -> finishCgi(request, client, output, false)
-  B  timeout        CGI_TIMEOUT_SEC: kill + waitpid      -> finishCgi(request, client, output, true)
-  B  client gone    kill + waitpid, close both fds       -> finishCgi is not called
-  C  finishCgi()    parse the CGI headers and body       -> Respond (504 timed out, 502 bad output)
+  C  handle()       checks the script is a regular file (404 / 403 otherwise),
+                    builds argv + env                      -> CgiPending{job}
+  B  start          pipe + fork; the parent's two ends O_NONBLOCK (the child's stay
+                    blocking, as scripts expect)
+                    pipe or fork failed                    -> finishCgi(.., "", CgiNotStarted)  500
+  B  child          dup2 the pipes onto 0 and 1, close every fd the loop knows
+                    (below), SIGPIPE back to SIG_DFL, chdir(dir), execve; on
+                    failure std::exit(1) with no output, which C answers 502
+  B  same poll()    input  POLLOUT -> write request.body(), close input after the last byte;
+                                      POLLERR: the script stopped reading, close input
+                    output POLLIN  -> read into a buffer on the Connection until read() <= 0;
+                                      POLLHUP may come with data still unread: keep reading
+  B  EOF            close output, waitpid(WNOHANG)         -> finishCgi(.., output, CgiExited)
+                    already dead from a signal B did not send -> finishCgi(.., output, CgiCrashed) 502
+                    still running: answer now, reap it later (killed at CGI_TIMEOUT_SEC)
+  B  timeout        CGI_TIMEOUT_SEC: kill + waitpid        -> finishCgi(.., output, CgiTimedOut) 504
+  B  client gone    kill + waitpid, close both fds         -> finishCgi is not called
+                    (seen when poll() reports an error or hang-up on the socket;
+                    a client that only sends FIN is noticed when the answer is sent)
+  C  finishCgi()    CgiExited: parse the CGI headers and body (502 if they are invalid)
 ```
 
-From the moment `handle()` returns `CgiPending`, B owns the pid and both fds: it closes
-them and reaps the process on every path, so there are no leaks and no zombies. C touches
-no fd after that.
+Each fd and the pid have **one owner from creation to close: B**. C makes no syscall
+except reading the disk, so `handle()` can be unit-tested by checking the job it returns,
+and every grade-0 rule (`poll`, `fcntl`, no `errno` after I/O) lives in `src/net/`.
+B executes the job without reading it: it never interprets `env`, as it never reads a
+header. The exit code does not matter; the output decides, as in nginx.
 
-What this means for a `Connection`: besides its socket it may now hold a `CgiProcess`, how
-much of the body went into `input`, the output read so far and when the script started.
-The loop needs a pipe fd -> `Connection` lookup to dispatch pipe events. While a CGI is
-pending, `_out` is empty but the connection is not idle: a half-close must keep it, as it
-does for pending output.
+**Fds in the child.** After `fork` the child holds a copy of every fd of the server:
+listeners, clients, other scripts' pipes. A script that keeps them open keeps clients
+connected and ports bound. Close-on-exec cannot help: it is set with `F_SETFD`, and the
+subject allows `fcntl` only with `F_SETFL`, `O_NONBLOCK` and `FD_CLOEXEC` -
+`fcntl(fd, F_SETFL, FD_CLOEXEC)` sets nothing. `sysconf` / `getrlimit` are not allowed
+either, so the child cannot close "everything up to the limit". The child is a copy of
+the loop, though, so it closes **every fd the loop knows**: its listeners, its
+connections and their pipes. The disk files C reads are closed before `handle()`
+returns, so that list is complete.
 
-**Today:** requests are served through the loop (NET_MODULE.md, *Serving a request*), but
-CGI pipes are not polled yet. If `handle()` starts a script, B stops it right away,
-cleans up, and sends `finishCgi()`'s answer, so nothing leaks. `handle()` routes every
-request (section 6, *Routing rules*); the method handlers it dispatches to are still
-stubs answering 200, and `finishCgi()` only has its 502/504 answers.
+**`CgiCrashed` is best effort.** A script's stdout reaches EOF while the script is still
+exiting, so at that moment `waitpid(WNOHANG)` often still says "running". A death by
+signal is reported only when it is already visible; otherwise the outcome is
+`CgiExited` and the output decides - a script that dies mid-answer leaves output C
+rejects (502), one that dies after a complete answer is served, as nginx does.
+
+How B does it (details in NET_MODULE.md, *Running a CGI script*): a `Connection` owns
+the running script (`CgiProcess`: pid, both pipes, the output so far, its clock), and
+the request stays alive until `finishCgi()`. While a script runs, `_out` is empty but
+the connection is not idle: it counts as busy for back-pressure and a half-close keeps
+it, as for pending output.
+
+**From request to job, from output to response** (module C, `include/http/Cgi.hpp`),
+three pure functions:
+
+```cpp
+bool   findCgiTarget(const LocationConfig &, const std::string &path,   // normalised, no query
+                     const std::string &query, CgiTarget &);            // false: not CGI
+CgiJob makeCgiJob(const CgiTarget &, const HttpRequest &, const Client &);
+bool   parseCgiOutput(const std::string &output, HttpResponse &);       // false: 502
+```
+
+`CgiTarget` holds what routing works out: the interpreter (`cgi_ext`), the
+script's path on disk (`resolvePath()`, empty when it escapes `root`: 403), `SCRIPT_NAME`
+and `PATH_INFO`, and the query string, still encoded. The script is the first path
+segment whose extension has a `cgi_ext`; the rest of the path is `PATH_INFO`
+(`/cgi-bin/x.py/a/b` -> `/cgi-bin/x.py` + `/a/b`).
+
+**One deviation from RFC 3875:** with nothing after the script, `PATH_INFO` should be
+empty; we set it to the script's URL path instead (`/cgi-bin/x.py`). The 42
+`cgi_tester` (Go's CGI library) rebuilds the URL from `REQUEST_URI` and answers
+`500 PATH_INFO not found` / `PATH_INFO incorrect` unless `PATH_INFO` equals its decoded
+path. With an extra path (`/x.py/a/b`) `PATH_INFO` stays RFC-correct (`/a/b`).
+
+- **The job.** `argv = { interpreter, script }`, `dir` = the script's directory. The
+  child runs in `dir`, so a relative script is passed by its file name (`hello.py`),
+  also as `SCRIPT_FILENAME`; an absolute one is kept. There is no `getcwd` in the
+  subject's list to make it absolute.
+- **The environment.** `GATEWAY_INTERFACE`, `SERVER_SOFTWARE`, `SERVER_PROTOCOL`,
+  `SERVER_NAME` (the `Host` without its port, else the address reached), `SERVER_PORT`,
+  `REQUEST_METHOD`, `REQUEST_URI`, `SCRIPT_NAME`, `SCRIPT_FILENAME`, `PATH_INFO`,
+  `QUERY_STRING` (set even when empty), `REMOTE_ADDR`, `REMOTE_PORT`,
+  `REDIRECT_STATUS=200` (php-cgi refuses to run without it), `CONTENT_LENGTH` (the
+  de-chunked size) when there is a body, `CONTENT_TYPE`, and every other header as
+  `HTTP_*` - except `Transfer-Encoding` (the body is no longer chunked) and `Proxy`
+  (`HTTP_PROXY` would set the script's proxy: "httpoxy").
+- **The output.** Headers end at the first empty line, `\n` or `\r\n`. At least one of
+  `Status`, `Content-Type`, `Location` is required (RFC 3875). `Status` sets the code,
+  with our reason phrase; `Location` without `Status` gives 302; a `Content-Length`
+  cuts the body, and one longer than the output is a 502; without it the body runs to
+  EOF. Other headers pass through, except those `HttpResponse` writes itself.
+- **`finishCgi()`**: `CgiExited` -> the parsed answer, or 502; `CgiCrashed` -> 502 even
+  with output; `CgiTimedOut` -> 504; `CgiNotStarted` -> 500. Errors use the server's
+  `error_page`; keep-alive and `HEAD` follow the request.
+
+**In `handle()`:** once routing has passed (location, redirect, method, `root`),
+`findCgiTarget()` decides whether the request is CGI. If it is, the script must be a
+regular file the server may read (`checkFile()`, `FileUtils.hpp`): missing -> 404, a
+directory or unreadable file -> 403, a location without `root` -> 404 (no files there,
+as for GET). Then `handle()` returns `CgiPending{makeCgiJob(...)}`. The script needs no
+execute bit: the interpreter runs it.
+
+**Tests:** `tests/unit/cgi.cpp` checks the three functions and the job `handle()`
+returns (`tests/configs/valid/cgi.conf`); the loop's tests run hand-made jobs through a
+stand-in handler (`RequestHandler`'s methods are virtual for that);
+`tests/run_tests.sh` runs the scripts in `tests/cgi/` and `tests/cgi_tester` through
+the real server: query, `PATH_INFO`, `HTTP_*`, POST and chunked bodies, 300 KB both
+ways, 502 / 302 / 404 / 403, no zombie left. The PHP checks run when
+`/usr/bin/php-cgi` is installed and are skipped otherwise.
+
+**Several interpreters (bonus).** A location may list several `cgi_ext` lines; the
+extension of the script picks the interpreter, so nothing else changes per language.
+`config/default.conf` maps `.py` to `python3` and `.php` to `php-cgi`. PHP needs no
+special case in the server, but `php-cgi` is strict about its environment:
+
+- `REDIRECT_STATUS` must be set, or `php-cgi` refuses to run the script
+  (`cgi.force_redirect`, its protection against being called directly).
+- It opens the script from `SCRIPT_FILENAME`, not from `argv`. The relative name
+  (`hello.php`) works because the child is already in the script's directory.
+- It parses the query and a form body itself (`$_GET`, `$_POST`), from
+  `QUERY_STRING`, `CONTENT_TYPE` and `CONTENT_LENGTH`; a chunked upload reaches it as
+  a plain body with its de-chunked length.
+- `http_response_code()` and `header("Location: ...")` become `Status` and `Location`
+  lines; a fatal error becomes `Status: 500`. Its error messages go to stderr, which the
+  script shares with the server, so they end up in the server's log.
+
+Where `php-cgi` is not installed, `webserv -t` warns about the interpreter, and a
+`.php` request gets 502: the child cannot `execve` and writes nothing. The demo scripts
+`www/cgi-bin/hello.py` and `hello.php` show a form that posts to itself, so both run
+from a browser, GET and POST.
 
 ---
 
@@ -319,7 +435,9 @@ stubs answering 200, and `finishCgi()` only has its 502/504 answers.
 3. **C** — `feed()` the new bytes. At `HeadersDone`, `bodyLimit()` sets the location's
    body limit before the body is read. Not complete yet? Return to the loop.
 4. **C** — normalise the target (`normalizeTarget()`, `Uri.hpp`): split off the query,
-   percent-decode, resolve `.` / `..`. Bad input is 400.
+   percent-decode, resolve `.` / `..`. Bad input is 400. An absolute-form target
+   (`GET http://host:8080/a HTTP/1.1`, RFC 9112 section 3.2.2) was already reduced to
+   `/a` by the parser, and its `host:8080` replaces the `Host` header.
 5. **A** — resolve `host:port` + `Host` to a `ServerConfig`, then the normalised path to
    a `LocationConfig` (none: 404).
 6. **C** — enforce the location's rules, in this order: redirect (its `return` code,
@@ -381,7 +499,7 @@ Two rules that matter more than the algorithm:
 
 ### Routing rules
 
-Decisions made with #10, checked by `tests/unit/routing.cpp`:
+Decisions checked by `tests/unit/routing.cpp`:
 
 - **`..` above `/` is 400**, as in nginx: `/uploads/../../etc/passwd` is refused while
   cleaning, before any location is matched. So are bad `%` escapes and escaped control
@@ -396,6 +514,8 @@ Decisions made with #10, checked by `tests/unit/routing.cpp`:
   whenever a root is set.
 - **`bodyLimit()` uses the same cleaned path**, so `/upload/../x` cannot borrow
   `/upload`'s larger limit.
+- **CGI comes after these checks**: a script in a location that refuses the method
+  gets 405, never runs. Missing script 404, not a readable regular file 403 (section 4).
 
 ### `root` semantics
 
@@ -430,6 +550,12 @@ Decisions baked in:
 - Body sizes are **plain bytes**, no `1m` / `10M` suffixes.
 - Presence of `upload_store` means uploads are authorised; there is no separate toggle.
 - `error_page` takes **one code per directive**.
+- `return` only redirects: the code must be 301, 302, 303, 307 or 308, and the second
+  argument is the `Location`. nginx also allows `return 200 text`; the subject asks
+  only for redirection.
+- A `cgi_ext` interpreter must be an **absolute path**. The script runs in its own
+  directory (the child `chdir`s there before `execve`), so a relative interpreter
+  would be looked up from the wrong place, and there is no `getcwd` to fix it up.
 
 ---
 
@@ -444,16 +570,17 @@ include/
   http/     HttpRequest.hpp  RequestHandler.hpp  HttpResponse.hpp    (C)   exists
             HttpStatus.hpp  ErrorPage.hpp  HttpUtils.hpp  FileUtils.hpp
             Uri.hpp  Route.hpp
-  cgi/      Cgi.hpp                                                 (B+C) to write
+            Cgi.hpp        CgiTarget, environment, output parsing    (C)   exists
+  net/      CgiProcess.hpp running a CgiJob: pipes, fork, kill, reap (B)   exists
   bonus/    bonus-only headers
 src/
   config/  net/  http/  main.cpp                                           exists
-  cgi/                                                                     to write
 tests/
   configs/  valid/, invalid/ and warn/ fixtures
+  cgi/      scripts for the CGI checks; cgi_tester, tester: the 42 binaries
   unit/     config.cpp  matching.cpp  paths.cpp  listener.cpp  loop.cpp
             connection.cpp  http_request.cpp  handler.cpp
-            http_response.cpp  uri.cpp  routing.cpp        - run by tests/run_tests.sh
+            http_response.cpp  uri.cpp  routing.cpp  cgi.cpp    - run by tests/run_tests.sh
 ```
 
 `Listener` lives in `config/`, not `net/`: A produces it, B only consumes it. Keeping it
@@ -494,7 +621,7 @@ SRC        = main.cpp $(SRC_CONFIG) $(SRC_NET) $(SRC_HTTP)
 | Directory listing on/off (IV.3) | A defines, C generates |
 | Default file for a directory (IV.3) | A defines, C resolves |
 | Upload authorisation and storage location (IV.3) | A defines, C stores |
-| CGI by file extension (IV.3) | A defines, C + B execute |
+| CGI by file extension (IV.3) | A defines, C describes the job, B runs it |
 | Single `poll()`, non-blocking, no `errno` after I/O (IV.1) | **B alone** |
 | Never hang indefinitely (IV.1) | B |
 | Handle client disconnections (IV.1) | B |

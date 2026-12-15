@@ -54,10 +54,11 @@ public:
 
 	// valid once the state is HeadersDone or later
 	const std::string	&method() const;
-	const std::string	&target() const;	// raw, e.g. "/a%20b?x=1"
+	const std::string	&target() const;	// raw, e.g. "/a%20b?x=1"; "http://h/a" gives "/a"
 	const std::string	&version() const;	// "HTTP/1.0" or "HTTP/1.1"
 	bool				hasHeader(const std::string &name) const;
 	const std::string	&header(const std::string &name) const;	// case-insensitive
+	const std::map<std::string, std::string>	&headers() const;	// names lowercased
 
 	// valid once the state is Complete
 	const std::string	&body() const;
@@ -115,6 +116,7 @@ private:
 
 	std::string							_method;
 	std::string							_target;
+	std::string							_authority;	// host of an absolute-form target
 	std::string							_version;
 	std::map<std::string, std::string>	_headers;	// names lowercased
 	std::string							_body;

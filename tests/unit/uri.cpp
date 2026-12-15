@@ -74,7 +74,7 @@ static void	testDots(void)
 	check("root", cleans("/", "/", ""));
 	check("single dot removed", cleans("/./a/./b", "/a/b", ""));
 	check("dot-dot goes up", cleans("/a/../b", "/b", ""));
-	check("example from the issue walkthrough",
+	check("walkthrough example",
 		cleans("/cgi-bin/../cgi-bin/hello%20world.py?name=ana",
 			"/cgi-bin/hello world.py", "name=ana"));
 	check("repeated slashes merged", cleans("//a///b", "/a/b", ""));
@@ -98,7 +98,7 @@ static void	testClimbing(void)
 	std::cout << "-- climbing above the root" << std::endl;
 	check("/..", refused("/.."));
 	check("/../x", refused("/../x"));
-	check("issue #10 example", refused("/uploads/../../etc/passwd"));
+	check("traversal out of /uploads", refused("/uploads/../../etc/passwd"));
 	check("hidden as %2e%2e", refused("/%2e%2e/etc/passwd"));
 	check("hidden as %2E%2E%2F", refused("/a/..%2F..%2Fb"));
 	check("one level up is fine", cleans("/uploads/../etc", "/etc", ""));
