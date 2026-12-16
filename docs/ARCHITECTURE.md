@@ -12,7 +12,7 @@ the contracts between modules, and how each subject requirement maps to an owner
 | C - http & handlers | **in progress** - request parser, response builder and error pages, routing and CGI done: every request is routed and refused, sent to a CGI script, or dispatched; the GET, POST and DELETE handlers are stubs answering 200 |
 | CGI | **done**, with the bonus *multiple CGI* - C describes the script as a `CgiJob`, B runs it (section 4); Python and PHP side by side, checked with `www/cgi-bin`, `tests/cgi_tester` and chunked bodies |
 | `www/` content | **done** - a demo tree for `config/default.conf`, see [www/README.md](../www/README.md) |
-| Python test suite | not started |
+| test suite | **done** - `make test` runs `tests/run_tests.py`: config checks, the real binary over raw sockets, CGI, limits, and the C++ unit tests. See [TESTING.md](TESTING.md) |
 
 ---
 
@@ -400,7 +400,7 @@ execute bit: the interpreter runs it.
 **Tests:** `tests/unit/cgi.cpp` checks the three functions and the job `handle()`
 returns (`tests/configs/valid/cgi.conf`); the loop's tests run hand-made jobs through a
 stand-in handler (`RequestHandler`'s methods are virtual for that);
-`tests/run_tests.sh` runs the scripts in `tests/cgi/` and `tests/cgi_tester` through
+`tests/py/test_cgi.py` runs the scripts in `tests/cgi/` and `tests/cgi_tester` through
 the real server: query, `PATH_INFO`, `HTTP_*`, POST and chunked bodies, 300 KB both
 ways, 502 / 302 / 404 / 403, no zombie left. The PHP checks run when
 `/usr/bin/php-cgi` is installed and are skipped otherwise.
@@ -433,7 +433,8 @@ from a browser, GET and POST.
 1. **B** — `poll()` reports a listening socket is readable; `accept()` a client.
 2. **B** — `poll()` reports the client is readable; `recv()` into its input buffer.
 3. **C** — `feed()` the new bytes. At `HeadersDone`, `bodyLimit()` sets the location's
-   body limit before the body is read. Not complete yet? Return to the loop.
+   body limit before the body is read. Not complete yet? Return to the loop. Lines may
+   end with CRLF or a bare LF (RFC 9112 section 2.2, as nginx does; `nc` sends bare LF).
 4. **C** — normalise the target (`normalizeTarget()`, `Uri.hpp`): split off the query,
    percent-decode, resolve `.` / `..`. Bad input is 400. An absolute-form target
    (`GET http://host:8080/a HTTP/1.1`, RFC 9112 section 3.2.2) was already reduced to
@@ -576,11 +577,13 @@ include/
 src/
   config/  net/  http/  main.cpp                                           exists
 tests/
+  run_tests.py  runs everything below (python3, standard library only)
+  py/       the Python suite, see TESTING.md
   configs/  valid/, invalid/ and warn/ fixtures
   cgi/      scripts for the CGI checks; cgi_tester, tester: the 42 binaries
   unit/     config.cpp  matching.cpp  paths.cpp  listener.cpp  loop.cpp
             connection.cpp  http_request.cpp  handler.cpp
-            http_response.cpp  uri.cpp  routing.cpp  cgi.cpp    - run by tests/run_tests.sh
+            http_response.cpp  uri.cpp  routing.cpp  cgi.cpp    - run by tests/py/test_unit.py
 ```
 
 `Listener` lives in `config/`, not `net/`: A produces it, B only consumes it. Keeping it
