@@ -10,9 +10,11 @@ Connection::Connection(int fd, const Client &client)
 	  _out(""),
 	  _sent(0),
 	  _close(false),
+	  _drain(false),
 	  _readClosed(false),
 	  _lastActivity(std::time(NULL)),
 	  _requestStart(0),
+	  _lingerStart(0),
 	  _cgi(NULL)
 {
 }
@@ -63,6 +65,11 @@ bool	Connection::sendSome()
 	{
 		_out.clear();
 		_sent = 0;
+		if (_close && _drain && _lingerStart == 0)
+		{
+			shutdown(_fd, SHUT_WR);
+			_lingerStart = std::time(NULL);
+		}
 	}
 	return (true);
 }
@@ -94,7 +101,23 @@ bool	Connection::shouldClose() const
 
 bool	Connection::finished() const
 {
-	return (!wantsWrite() && _cgi == NULL && (_close || _readClosed));
+	return (!wantsWrite() && _cgi == NULL
+		&& (_readClosed || (_close && !_drain)));
+}
+
+void	Connection::drainBeforeClose()
+{
+	_drain = true;
+}
+
+bool	Connection::lingering() const
+{
+	return (_lingerStart != 0);
+}
+
+bool	Connection::lingeringLongerThan(int seconds) const
+{
+	return (_lingerStart != 0 && std::time(NULL) - _lingerStart > seconds);
 }
 
 void	Connection::touch()
