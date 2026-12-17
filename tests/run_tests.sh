@@ -334,6 +334,45 @@ wait $SOCK_PID 2>/dev/null
 kill $WATCHDOG 2>/dev/null; wait $WATCHDOG 2>/dev/null
 rm -rf "$CGI_CONF" "$CGI_TMP"
 
+echo "-- POST: uploads through a running server"
+UP_TMP="$(mktemp -d /tmp/webserv_up.XXXXXX)"
+mkdir "$UP_TMP/store"
+cat > "$UP_TMP/up.conf" <<EOF
+server {
+	listen 8941;
+	location /uploads {
+		root $UP_TMP/store;
+		allow_methods POST;
+		upload_store $UP_TMP/store;
+		client_max_body_size 300000;
+	}
+}
+EOF
+$BIN "$UP_TMP/up.conf" > /dev/null 2>&1 &
+SOCK_PID=$!
+( sleep 20; kill -9 $SOCK_PID 2>/dev/null ) 2>/dev/null &
+WATCHDOG=$!
+sleep 0.3
+UP=http://127.0.0.1:8941/uploads
+head -c 200000 /dev/urandom > "$UP_TMP/photo.bin"
+cgi_expect "curl -F: 201"                "HTTP/1.1 201"             -F "f=@$UP_TMP/photo.bin" "$UP"
+if cmp -s "$UP_TMP/photo.bin" "$UP_TMP/store/photo.bin"; then ok "multipart file stored intact"; else ko "multipart file stored intact"; fi
+cgi_expect "same name again: renamed"    "Location: /uploads/photo-1.bin" -F "f=@$UP_TMP/photo.bin" "$UP"
+cgi_expect "curl --data-binary: 201"     "Location: /uploads/raw.bin" --data-binary @"$UP_TMP/photo.bin" "$UP/raw.bin"
+if cmp -s "$UP_TMP/photo.bin" "$UP_TMP/store/raw.bin"; then ok "raw body stored intact"; else ko "raw body stored intact"; fi
+cgi_expect "chunked body: 201"           "HTTP/1.1 201"             -H "Transfer-Encoding: chunked" \
+	--data-binary "sent in chunks" "$UP/chunked.txt"
+if [ "$(cat "$UP_TMP/store/chunked.txt" 2>/dev/null)" = "sent in chunks" ]; then ok "chunked body de-chunked"; else ko "chunked body de-chunked"; fi
+cgi_expect "path in filename dropped"    "Location: /uploads/evil.txt" -F "f=@$UP_TMP/photo.bin;filename=../../evil.txt" "$UP"
+head -c 300001 /dev/zero > "$UP_TMP/big"
+cgi_expect "over client_max_body_size: 413" "HTTP/1.1 413"          --data-binary @"$UP_TMP/big" "$UP/big"
+if [ ! -e "$UP_TMP/store/big" ]; then ok "nothing stored on 413"; else ko "nothing stored on 413"; fi
+if kill -0 $SOCK_PID 2>/dev/null; then ok "server keeps running"; else ko "server keeps running"; fi
+kill -INT $SOCK_PID 2>/dev/null
+wait $SOCK_PID 2>/dev/null
+kill $WATCHDOG 2>/dev/null; wait $WATCHDOG 2>/dev/null
+rm -rf "$UP_TMP"
+
 echo "-- unit tests: config, loop, http"
 UNIT_SRC="src/config/Config.cpp src/config/ConfigParser.cpp \
 	src/config/ConfigTokenizer.cpp src/config/Listener.cpp \
@@ -342,7 +381,7 @@ UNIT_SRC="src/config/Config.cpp src/config/ConfigParser.cpp \
 	src/net/Socket.cpp \
 	src/http/Cgi.cpp src/http/HttpRequest.cpp src/http/RequestHandler.cpp \
 	src/http/FileUtils.cpp src/http/HttpStatus.cpp src/http/HttpUtils.cpp \
-	src/http/HttpResponse.cpp src/http/ErrorPage.cpp src/http/Uri.cpp"
+	src/http/HttpResponse.cpp src/http/ErrorPage.cpp src/http/Upload.cpp src/http/Uri.cpp"
 UNIT_CXXFLAGS="${UNIT_CXXFLAGS:--Wall -Wextra -Werror -std=c++98}"
 for UNIT_TEST in tests/unit/*.cpp; do
 	UNIT_BIN="$(mktemp -u /tmp/webserv_unit.XXXXXX)"

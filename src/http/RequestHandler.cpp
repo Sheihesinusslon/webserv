@@ -4,6 +4,7 @@
 #include "http/FileUtils.hpp"
 #include "http/HttpResponse.hpp"
 #include "http/HttpUtils.hpp"
+#include "http/Upload.hpp"
 #include "http/Uri.hpp"
 #include "webserv.hpp"
 
@@ -123,8 +124,13 @@ static HandlerResult	stub(const HttpRequest &request)
 	return (finish(response, request, closeAfter(request)));
 }
 
-// Step 5: hand the request to the worker for its method. Until a worker
-// exists, it answers 200 so the loop tests stay real.
+static HandlerResult	upload(const HttpRequest &request, const Route &route)
+{
+	HttpResponse	response = storeUpload(request, route);
+
+	return (finish(response, request, closeAfter(request)));
+}
+
 static HandlerResult	dispatch(const HttpRequest &request, const Client &client,
 							const Route &route)
 {
@@ -135,7 +141,7 @@ static HandlerResult	dispatch(const HttpRequest &request, const Client &client,
 	if (request.method() == METHOD_GET)
 		return (stub(request));				// static files
 	if (request.method() == METHOD_POST)
-		return (stub(request));				// uploads
+		return (upload(request, route));
 	return (stub(request));					// DELETE
 }
 

@@ -90,8 +90,9 @@ static void	testCleaning(const RequestHandler &handler)
 	std::cout << "-- the path is cleaned before matching" << std::endl;
 	check("bad escape: 400", hasStatus(ask(handler, "GET /files/a%G1"), "400 "));
 	check("escaped line break: 400", hasStatus(ask(handler, "GET /files/a%0Ab"), "400 "));
+	// route.conf's /uploads has no upload_store: the POST handler's 403, not a 405
 	check("/files/../uploads goes to /uploads (POST allowed there)",
-		hasStatus(ask(handler, "POST /files/../uploads/a"), "200 "));
+		hasStatus(ask(handler, "POST /files/../uploads/a"), "403 "));
 	check("/uploads/../files goes to /files (POST refused there)",
 		hasStatus(ask(handler, "POST /uploads/../files/a"), "405 "));
 	check("dots hidden as %2e%2e are seen",
@@ -145,9 +146,9 @@ static void	testDispatch(const RequestHandler &handler)
 static void	testBodyLimit(const RequestHandler &handler)
 {
 	std::cout << "-- body limit follows the cleaned path" << std::endl;
-	check("/uploads accepts 3000 bytes",
+	check("/uploads accepts 3000 bytes (403 from POST: no upload_store, not 413)",
 		hasStatus(send(handler, "POST /uploads/a HTTP/1.1\r\nHost: route.test\r\n"
-			"Content-Length: 3000\r\n\r\n" + std::string(3000, 'x')), "200 "));
+			"Content-Length: 3000\r\n\r\n" + std::string(3000, 'x')), "403 "));
 	check("/uploads/../files gets the /files limit (100)",
 		hasStatus(send(handler, "DELETE /uploads/../files/a HTTP/1.1\r\n"
 			"Host: route.test\r\nContent-Length: 3000\r\n\r\n"), "413 "));

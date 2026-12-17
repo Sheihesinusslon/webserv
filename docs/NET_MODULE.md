@@ -298,7 +298,7 @@ subject allows; never after `recv` / `send`.)
 
 ## Still to do
 
-The handler behind the loop still answers GET, POST and DELETE with placeholders; the
+The handler behind the loop still answers GET and DELETE with placeholders; the
 loop does not change when the real handlers arrive.
 
 ---
