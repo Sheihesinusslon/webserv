@@ -4,17 +4,6 @@ QUIZ_BANK.config = [
 	/* ---------------- basic ---------------- */
 
 	{ mode: "basic", type: "single",
-		q: "What does the config module produce?",
-		options: [
-			"A read-only in-memory model (`Config`) that the other modules query for the whole run",
-			"A list of open listening sockets",
-			"Parsed HTTP requests",
-			"A copy of the config file with the comments removed"
-		], answer: 0,
-		hint: "Module A never touches a socket.",
-		explain: "A turns the file into an immutable `Config` object tree and answers routing questions. B and C only read it." },
-
-	{ mode: "basic", type: "single",
 		q: "The config file has a typo in it. What happens when you start the server?",
 		options: [
 			"It refuses to start: it prints what is wrong and on which line, and exits with an error",
@@ -23,7 +12,7 @@ QUIZ_BANK.config = [
 			"It skips the broken line silently"
 		], answer: 0,
 		hint: "Would you rather find out at startup or in the middle of the evaluation?",
-		explain: "A bad config is reported clearly (`line 3: unknown directive 'autoindeks'`) and the program exits 1. It never crashes and never guesses." },
+		explain: "A bad config is reported clearly (`line 3: unknown directive 'autoindeks' in server block`) and the program exits 1. It never crashes and never guesses." },
 
 	{ mode: "basic", type: "single",
 		q: "Several `location` blocks could match a request path. Which one wins?",
@@ -47,17 +36,6 @@ QUIZ_BANK.config = [
 		], answer: 0,
 		hint: "This exact example is in the subject. It is not how nginx's `root` works.",
 		explain: "The location prefix is stripped, then `root` is put in front (nginx calls that `alias`). The subject's example requires it." },
-
-	{ mode: "basic", type: "single",
-		q: "Server `root www/site;` and a `location /assets { }` that sets no root. Where does `/assets/logo.png` come from?",
-		options: [
-			"`www/site/logo.png`",
-			"`www/site/assets/logo.png`",
-			"`www/assets/logo.png`",
-			"404: the location has no root"
-		], answer: 0,
-		hint: "The location inherits the server's root, and the prefix is still stripped.",
-		explain: "The prefix always disappears: `www/site/logo.png`. To serve a folder named assets, write `root www/site/assets;` in the location." },
 
 	{ mode: "basic", type: "single",
 		q: "A request for `/kapouet/../../etc/passwd` would end up outside the location's `root`. What does the client get?",
@@ -176,17 +154,6 @@ QUIZ_BANK.config = [
 		], answer: [0, 1, 2, 3],
 		hint: "The subject's configuration file chapter lists them. There are no threads, and no HTTPS.",
 		explain: "Listen pairs, error pages, body size, and route rules. That is exactly the subject's list." },
-
-	{ mode: "basic", type: "single",
-		q: "What is a `location` block for?",
-		options: [
-			"Rules for a group of URLs (a route): which methods, which folder, listing, uploads, CGI...",
-			"It declares a second server",
-			"It says where the log file goes",
-			"It says which IP to listen on"
-		], answer: 0,
-		hint: "The subject calls them 'rules or configurations on a URL/route'.",
-		explain: "A `server` is a site; each `location` sets the rules for the URLs that start with its path." },
 
 	{ mode: "basic", type: "single",
 		q: "How do you serve two different sites, one on port 8080 and one on port 8081?",
@@ -350,39 +317,6 @@ QUIZ_BANK.config = [
 		explain: "tokenize -> parse -> normalizeNames -> resolveListens -> validate -> inherit -> collectListeners. Any step can fail with `error()`." },
 
 	{ mode: "advanced", type: "single",
-		q: "Which object is still alive after `Config::load()` returns?",
-		options: [
-			"Only the `Config` (with its servers, locations and listeners)",
-			"The `Config`, the tokenizer and the parser",
-			"The token vector, kept for error messages",
-			"The parser, which `matchServer()` uses"
-		], answer: 0,
-		hint: "Tokenizer and parser are local variables inside `load()`.",
-		explain: "Tokenizer and parser are stack temporaries. Only `Config` survives, read-only for the rest of the process." },
-
-	{ mode: "advanced", type: "single",
-		q: "What are the four token types?",
-		options: [
-			"`Word`, `BlockStart`, `BlockEnd`, `Semicolon`",
-			"`Directive`, `Argument`, `Comment`, `End`",
-			"`Server`, `Location`, `Directive`, `Value`",
-			"`String`, `Number`, `Brace`, `Newline`"
-		], answer: 0,
-		hint: "The grammar only needs words, braces and the end of a directive.",
-		explain: "`Word`, `{`, `}`, `;`. Each token also carries its line number for error messages." },
-
-	{ mode: "advanced", type: "single",
-		q: "`Config::matchServer(local, hostHeader)`: where does `local` come from?",
-		options: [
-			"The address the client actually reached (`getsockname` on the accepted socket), not the socket's config address",
-			"The first `listen` of the first server block",
-			"The `Host` header",
-			"The client's own address from `accept()`"
-		], answer: 0,
-		hint: "One wildcard socket can receive connections for several specific addresses.",
-		explain: "`Connection::client().local`, from `getsockname`. A connection on `0.0.0.0:8080` that reached `127.0.0.1` routes as `127.0.0.1:8080`." },
-
-	{ mode: "advanced", type: "single",
 		q: "Why does `LocationConfig` have flags like `hasRoot`, `hasIndex`, `hasAutoindex`, `hasClientMaxBodySize`?",
 		options: [
 			"To tell 'not set, inherit from the server' from 'set to a value' when `inherit()` runs",
@@ -405,17 +339,6 @@ QUIZ_BANK.config = [
 		explain: "No disk I/O in `resolvePath()`: no `stat`, no existence check, no `index`. That belongs to C's static-file handler." },
 
 	{ mode: "advanced", type: "single",
-		q: "`matchServer()` and `matchLocation()` return pointers. Into what, and what does `NULL` mean?",
-		options: [
-			"Into the `Config` (valid while it lives); `NULL` = no match",
-			"Into a fresh copy the caller must `delete`",
-			"Into a static buffer overwritten by the next call",
-			"They never return `NULL`: a default is created"
-		], answer: 0,
-		hint: "The model is read-only for the life of the process.",
-		explain: "Pointers into the `Config`, no ownership. `NULL` when nothing listens there / no location fits (e.g. no `location /`)." },
-
-	{ mode: "advanced", type: "single",
 		q: "`Config::load()` reports errors how?",
 		options: [
 			"Returns `false` and fills `Config::error()`; nothing throws, so a bad config cannot take the process down",
@@ -427,39 +350,6 @@ QUIZ_BANK.config = [
 		explain: "`bool` + `error()`. `main` prints the message and exits 1; `-t` prints the verdict." },
 
 	{ mode: "advanced", type: "single",
-		q: "`LocationConfig::cgiInterpreter(\".py\")` with `cgi_ext .py /usr/bin/python3;` returns...",
-		options: [
-			"`\"/usr/bin/python3\"` (empty for an extension with no `cgi_ext`)",
-			"`true`",
-			"the path of the script",
-			"a running process"
-		], answer: 0,
-		hint: "`cgi_ext` fills a map from extension to interpreter.",
-		explain: "It looks the extension up in `cgiExt`. The CGI code uses it to decide whether a path segment is a script." },
-
-	{ mode: "advanced", type: "single",
-		q: "What does `Listener::wildcard()` give for `127.0.0.1:8090`, and where is it used?",
-		options: [
-			"`0.0.0.0:8090`: to collapse specific listens onto one socket, and as the fallback in `matchServer` step 1",
-			"`*:*`: it matches every port",
-			"`127.0.0.1:0`: lets the kernel choose a port",
-			"It returns the same listener unchanged"
-		], answer: 0,
-		hint: "Same port, any address of the same family.",
-		explain: "The wildcard of the same port and family (`[::]` for IPv6). `collectListeners()` opens only it; `matchServer` falls back to its servers." },
-
-	{ mode: "advanced", type: "single",
-		q: "`resolveListens()` runs at load. What does it do?",
-		options: [
-			"Replaces each `listen` host by its numeric address (`localhost` -> `127.0.0.1`), rejecting names that do not resolve",
-			"Opens the sockets",
-			"Checks the ports are free",
-			"Sorts the listeners by port"
-		], answer: 0,
-		hint: "`-t` can fail with `host not found`.",
-		explain: "It resolves names once (`getaddrinfo`) so routing compares plain numbers. An unknown host fails the load." },
-
-	{ mode: "advanced", type: "single",
 		q: "Who calls `ServerConfig::matchLocation()` and with what path?",
 		options: [
 			"C, with the already normalised path (decoded, `.`/`..` resolved, no query)",
@@ -468,5 +358,27 @@ QUIZ_BANK.config = [
 			"C, with the raw target including `?query`"
 		], answer: 0,
 		hint: "Normalising is C's job, step 4 of the request lifecycle.",
-		explain: "B never reads a header or path. C normalises first, then asks A which location fits." }
+		explain: "B never reads a header or path. C normalises first, then asks A which location fits." },
+
+	{ mode: "advanced", type: "single",
+		q: "The config module has a struct `Listener` (`include/config/Listener.hpp`). What is it?",
+		options: [
+			"Only an address, `host` + `port` from a `listen` line; the net module's `Socket` pairs it with an fd",
+			"The listening socket itself",
+			"One `server { }` block",
+			"An accepted client with its buffers"
+		], answer: 0,
+		hint: "Look for an fd among its fields.",
+		explain: "It lives in `config/` because A produces it and B only reads it: the dependency goes one way, net -> config." },
+
+	{ mode: "advanced", type: "single",
+		q: "Two server blocks both say `listen 127.0.0.1:9002;`, one with `server_name c.test`, one with `server_name d.test`. How many listening sockets does webserv open for them?",
+		options: [
+			"One, shared: `collectListeners()` keeps each address once, and the `Host` header picks the block per request",
+			"Two, one per block",
+			"None: the config is rejected",
+			"Two: the second one moves to the next free port"
+		], answer: 0,
+		hint: "Can two sockets bind the same address?",
+		explain: "A second bind would fail with 'Address already in use'. One socket serves both sites: virtual hosting. Two NAMELESS blocks on one address are rejected, since nothing could tell them apart." }
 ];

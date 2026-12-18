@@ -4,17 +4,6 @@ QUIZ_BANK.general = [
 
 	/* ---------------- basic ---------------- */
 
-	{ mode: "basic", type: "single",
-		q: "Which break of the rules costs a grade of **0**, not just a lost point?",
-		options: [
-			"Calling `recv()` on a client socket that `poll()` did not report as ready",
-			"Answering 404 where nginx would answer 403",
-			"A response without a `Date` header",
-			"A config file that is not called `default.conf`"
-		], answer: 0,
-		hint: "The subject singles out one I/O rule with an explicit grade. Which one is about readiness?",
-		explain: "Every read or write on a socket or pipe must come after `poll()` said it is ready. The subject says breaking it is a grade of 0." },
-
 	{ mode: "basic", type: "multi",
 		q: "Which of these are grade-0 rules from the subject?",
 		options: [
@@ -55,17 +44,6 @@ QUIZ_BANK.general = [
 		answer: [0, 1, 2, 3, 4],
 		hint: "The usual five of every 42 project. Nothing to run or install the program.",
 		explain: "`$(NAME)`, `all`, `clean`, `fclean`, `re`, and no unnecessary relinking. Our `bonus` and `test` rules are extras." },
-
-	{ mode: "basic", type: "single",
-		q: "Can `poll()` be replaced?",
-		options: [
-			"Yes: `select()`, `epoll` or `kqueue` are accepted as equivalents, but still only ONE call for all the I/O",
-			"No: it has to be `poll()` itself",
-			"Yes: one `poll()` per client is fine",
-			"Yes: blocking sockets with a thread per client"
-		], answer: 0,
-		hint: "The subject names equivalents. The 'only one' part does not change.",
-		explain: "Any equivalent (`select`, `epoll`, `kqueue`) is allowed, as long as one call drives all the I/O. We use `poll()`." },
 
 	{ mode: "basic", type: "single",
 		q: "Reading a regular file from disk (an error page, a static file): does it have to go through `poll()`?",
@@ -120,17 +98,6 @@ QUIZ_BANK.general = [
 		explain: "A: config and routing. B: every fd and the loop. C: the HTTP protocol. CGI is split: C describes the job, B runs it." },
 
 	{ mode: "basic", type: "single",
-		q: "Which module is allowed to touch a socket or pipe file descriptor?",
-		options: [
-			"Only B (`src/net/`): config and http are pure",
-			"Any module, as long as it uses `poll()`",
-			"A and B: A opens the listening sockets",
-			"C: it has to read requests and send responses"
-		], answer: 0,
-		hint: "It is the design rule that keeps all grade-0 rules in one place.",
-		explain: "Only B. A and C are pure (bytes in, bytes out), so they can be tested without any network." },
-
-	{ mode: "basic", type: "single",
 		q: "Why does only one module touch file descriptors?",
 		options: [
 			"So every grade-0 I/O rule lives in one place, and the other two modules can be built and tested with no networking",
@@ -153,46 +120,6 @@ QUIZ_BANK.general = [
 		],
 		hint: "Bytes come in through B, are understood by C with A's help, and leave through B.",
 		explain: "accept, recv (B) -> parse (C) -> route (A) -> handle and serialize (C) -> send (B)." },
-
-	{ mode: "basic", type: "single",
-		q: "The subject says a request must never hang indefinitely. How does the server guarantee it?",
-		options: [
-			"Timers: an unfinished request gets 408, a silent connection is closed, a slow CGI is killed (504)",
-			"Every socket is blocking with `SO_RCVTIMEO`",
-			"The server restarts itself every minute",
-			"The client is trusted to close the connection"
-		], answer: 0,
-		hint: "Look at what the loop checks after every `poll()`.",
-		explain: "The loop checks its clocks after every `poll()` (which itself wakes at least once a second): request deadline -> 408, idle -> close, CGI -> 504." },
-
-	{ mode: "basic", type: "single",
-		q: "What is **virtual hosting**?",
-		options: [
-			"Several sites on the same `host:port`, told apart by the request's `Host` header",
-			"Running the server inside a virtual machine",
-			"One site served on several ports",
-			"A fake server used by the tests"
-		], answer: 0,
-		hint: "The `server_name` directive is what makes it possible.",
-		explain: "Several `server` blocks on one socket; `Host` picks one. The subject calls it out of scope but allowed, and we implement it." },
-
-	{ mode: "basic", type: "multi",
-		q: "Which HTTP methods does the subject require at least?",
-		options: ["GET", "POST", "DELETE", "PUT", "PATCH", "OPTIONS"],
-		answer: [0, 1, 2],
-		hint: "Read, create, remove.",
-		explain: "GET, POST and DELETE. Other methods are not required." },
-
-	{ mode: "basic", type: "single",
-		q: "What happens if the program crashes during the evaluation, for any reason (even out of memory)?",
-		options: [
-			"The project is considered non-functional: grade 0",
-			"One point is lost",
-			"Nothing if it restarts by itself",
-			"Only matters for the bonus part"
-		], answer: 0,
-		hint: "It is in the first bullet of the General rules.",
-		explain: "Crash = grade 0. That is why we catch `bad_alloc` per client, per loop iteration and in `main`." },
 
 	{ mode: "basic", type: "odd",
 		q: "Find the FALSE statement about the subject.",
@@ -260,30 +187,30 @@ QUIZ_BANK.general = [
 		hint: "nginx has the same flag.",
 		explain: "`-t` tests the config and exits, as `nginx -t`. `-T` also dumps the parsed config on stdout." },
 
-	/* ---------------- advanced ---------------- */
-
-	{ mode: "advanced", type: "match",
-		q: "Match each header folder to its part.",
-		left: "FOLDER", right: "PART",
-		pairs: [
-			["`include/config/`", "A: Config, ServerConfig, LocationConfig, Listener"],
-			["`include/net/`", "B: Socket, Connection, EventLoop, CgiProcess"],
-			["`include/http/`", "C: HttpRequest, HttpResponse, RequestHandler, Cgi"],
-			["`include/webserv.hpp`", "Shared constants: timeouts, limits, defaults"]
+	{ mode: "basic", type: "order",
+		q: "You type `http://localhost:8080/` in the browser and press Enter. Put what happens in order, until the page shows with its style sheet.",
+		items: [
+			"The browser turns the name `localhost` into an IP address",
+			"It opens a TCP connection to that IP on port 8080",
+			"It sends `GET / HTTP/1.1` with a `Host` header",
+			"The server answers with the HTML page",
+			"The browser finds the CSS link in the HTML and asks for it, usually on the same keep-alive connection"
 		],
-		hint: "The folder names follow the parts.",
-		explain: "One folder per part, plus `webserv.hpp` for constants like `CLIENT_TIMEOUT_SEC` or `MAX_HEADER_SIZE`." },
+		hint: "Name, connection, request, answer, then the extra files the page needs.",
+		explain: "Name lookup -> TCP connect -> request -> response -> follow-up requests for CSS and images. Keep-alive lets the follow-ups reuse the connection." },
 
-	{ mode: "advanced", type: "single",
-		q: "`Listener` (a `host:port`) is used by the net module to open sockets. Why does it live in `config/`?",
+	{ mode: "basic", type: "single",
+		q: "`config/default.conf` listens on ports 8080 to 8082, not on 80, the standard HTTP port. Why?",
 		options: [
-			"A produces it and B only consumes it: B depends on A's headers, never the other way round",
-			"Because `config/` is compiled first",
-			"It is a mistake that should be moved",
-			"Because sockets are part of the config file"
+			"Binding a port below 1024 needs root, and the server runs as a normal user",
+			"Port 80 is reserved for HTTPS",
+			"`poll()` cannot watch port 80",
+			"The subject forbids port 80"
 		], answer: 0,
-		hint: "Think about the direction of the dependencies.",
-		explain: "The type belongs to whoever produces it. Keeping it in `config/` keeps the dependency one-way: net -> config." },
+		hint: "Try `listen 80;` as a normal user and read the error.",
+		explain: "Below 1024, `bind()` fails with 'Permission denied' unless you are root. 8080 is the usual stand-in. (HTTPS is 443.)" },
+
+	/* ---------------- advanced ---------------- */
 
 	{ mode: "advanced", type: "single",
 		q: "What are the two contracts between the modules?",
@@ -295,17 +222,6 @@ QUIZ_BANK.general = [
 		], answer: 0,
 		hint: "One interface on each side of B.",
 		explain: "A -> everybody: the read-only `Config` model and its match functions. B <-> C: the parser (`feed`) and the handler (`handle`, `finishCgi`...)." },
-
-	{ mode: "advanced", type: "single",
-		q: "How do you check from the shell that there is exactly one `poll()` call?",
-		options: [
-			"`grep \"poll(\" src/` gives one hit, in the event loop",
-			"Run the server under `strace` and count",
-			"It is checked by the compiler",
-			"Count the `#include <poll.h>` lines"
-		], answer: 0,
-		hint: "The simplest tool that searches the sources.",
-		explain: "A grep in `src/` shows one call, in `EventLoop`. Evaluators often do exactly this." },
 
 	{ mode: "advanced", type: "order",
 		q: "From narrow to wide: where is an exception (`bad_alloc`) caught?",
@@ -329,28 +245,6 @@ QUIZ_BANK.general = [
 		explain: "Parsers and loaders report errors with return values (`Error` state, `false`). Only memory allocation throws." },
 
 	{ mode: "advanced", type: "single",
-		q: "How are the tests run, and where do they live?",
-		options: [
-			"`make && tests/run_tests.sh`: unit tests in `tests/unit/`, integration against the real binary in the script",
-			"`make test` only runs the config checker",
-			"There are no tests, only manual curl calls",
-			"`./webserv --test`"
-		], answer: 0,
-		hint: "A shell script at the root of `tests/`.",
-		explain: "`tests/run_tests.sh` builds and runs the unit tests (`tests/unit/*.cpp`) and drives the real binary (curl, /dev/tcp, signals, limits)." },
-
-	{ mode: "advanced", type: "single",
-		q: "Why is the Makefile's source list split into `SRC_CONFIG`, `SRC_NET`, `SRC_HTTP`?",
-		options: [
-			"So three people adding files never edit the same line (no merge conflicts)",
-			"Because each part is compiled with different flags",
-			"Each part becomes its own library",
-			"`make` requires one variable per folder"
-		], answer: 0,
-		hint: "It is a teamwork choice, not a build one.",
-		explain: "One list per owner: parallel work on the Makefile never collides." },
-
-	{ mode: "advanced", type: "single",
 		q: "In `main`, what happens before the event loop starts?",
 		options: [
 			"Parse the arguments (`-t`, `-T`, path), `Config::load()`, then `EventLoop::open()` binds every listener and `run()` starts",
@@ -360,17 +254,6 @@ QUIZ_BANK.general = [
 		], answer: 0,
 		hint: "Config first, sockets second, loop last.",
 		explain: "Arguments -> load the config (exit 1 on error) -> open the listeners (exit 1 if a bind fails) -> install signals -> `run()`." },
-
-	{ mode: "advanced", type: "single",
-		q: "Who gets the loaded `Config`, and how do they use it?",
-		options: [
-			"The `EventLoop` (its listeners, to open sockets) and the `RequestHandler` built from it (routing); both only read it",
-			"Every Connection gets its own copy",
-			"Only `main`, which answers routing questions for the others",
-			"The handler reloads the file for each request"
-		], answer: 0,
-		hint: "The model is immutable after `load()`.",
-		explain: "One `Config`, passed by const reference: B reads `listeners()`, C calls `matchServer()` / `matchLocation()`." },
 
 	{ mode: "advanced", type: "match",
 		q: "Match each constant from `webserv.hpp` to its role.",
@@ -383,5 +266,16 @@ QUIZ_BANK.general = [
 			["`DEFAULT_CLIENT_MAX_BODY_SIZE`", "1 MB body limit when the config sets none"]
 		],
 		hint: "Three clocks, one wait, one size.",
-		explain: "All limits and clocks live in one header, so they are easy to find and the tests can override the clocks." }
+		explain: "All limits and clocks live in one header, so they are easy to find and the tests can override the clocks." },
+
+	{ mode: "advanced", type: "single",
+		q: "The evaluator runs `grep -rn \"poll(\" src include` and sees two lines: `EventLoop.cpp:129` and one in `include/http/FileUtils.hpp`. What do you tell them?",
+		options: [
+			"The `FileUtils.hpp` line is a comment explaining that disk files need no `poll()`; the only call is `EventLoop.cpp:129`",
+			"The second one is a `poll()` for disk files, allowed because regular files are exempt",
+			"Two `poll()` calls are fine as long as both are in the event loop module",
+			"The second one watches the CGI pipes; client sockets use the first"
+		], answer: 0,
+		hint: "Open the header and read the line.",
+		explain: "Say it before the evaluator asks. Listeners, clients and CGI pipes all go through the single call in `runOnce()`." }
 ];

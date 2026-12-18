@@ -54,17 +54,6 @@ QUIZ_BANK.cgi = [
 		hint: "One process serves all clients.",
 		explain: "The script runs on its own; its pipes join the single `poll()`, and the server keeps serving everybody else meanwhile." },
 
-	{ mode: "basic", type: "single",
-		q: "Are the script's pipes in the same `poll()` as the sockets?",
-		options: [
-			"Yes: one poll set for listeners, clients and pipes",
-			"No: a second `poll()` for pipes",
-			"No: pipes are read with blocking `read()`",
-			"No: the child process writes to the socket directly"
-		], answer: 0,
-		hint: "How many `poll()` calls are allowed?",
-		explain: "Pipes are fds that can wait for data, so they go through the one `poll()`, like sockets." },
-
 	{ mode: "basic", type: "order",
 		q: "Put the life of a CGI request in order.",
 		items: [
@@ -195,28 +184,6 @@ QUIZ_BANK.cgi = [
 		explain: "C only describes the job and parses the output. B forks, polls the pipes and reaps." },
 
 	{ mode: "basic", type: "single",
-		q: "Why use CGI at all, rather than static files?",
-		options: [
-			"To produce dynamic content: a program builds the answer for each request (forms, data, anything computed)",
-			"To make static files load faster",
-			"To compress pages",
-			"To serve images"
-		], answer: 0,
-		hint: "A static file is the same for every visitor.",
-		explain: "A CGI script can read the request (query, form data) and generate a different page each time." },
-
-	{ mode: "basic", type: "single",
-		q: "What does the script read on its stdin?",
-		options: [
-			"The request body, e.g. the data of a POSTed form (nothing for a GET)",
-			"The whole raw HTTP request",
-			"The config file",
-			"The client's socket"
-		], answer: 0,
-		hint: "The headers arrive another way: environment variables.",
-		explain: "Environment variables describe the request; stdin carries its body, followed by EOF." },
-
-	{ mode: "basic", type: "single",
 		q: "A Python CGI script prints `Content-Type: text/html`, an empty line, then `<h1>Hi</h1>`. What does the browser get?",
 		options: [
 			"200 OK with an HTML page saying Hi: the server adds the status line and the other headers",
@@ -226,17 +193,6 @@ QUIZ_BANK.cgi = [
 		], answer: 0,
 		hint: "The script writes CGI headers, not a full HTTP response.",
 		explain: "The server turns the script's headers + body into a real HTTP response: status line, `Content-Length`, `Date`..." },
-
-	{ mode: "basic", type: "single",
-		q: "A form sends `GET /cgi-bin/search.py?q=webserv`. How does the script get `q=webserv`?",
-		options: [
-			"In the `QUERY_STRING` environment variable",
-			"On its stdin",
-			"As a command-line argument",
-			"It reads it from the client socket"
-		], answer: 0,
-		hint: "Everything about the request except the body goes in the environment.",
-		explain: "`QUERY_STRING=q=webserv`. A POST form would put its data on stdin instead." },
 
 	/* ---------------- advanced ---------------- */
 
@@ -372,17 +328,6 @@ QUIZ_BANK.cgi = [
 		explain: "`finishCgi()` always returns `Respond`. Errors use the server's `error_page`; keep-alive and HEAD follow the request." },
 
 	{ mode: "advanced", type: "single",
-		q: "`findCgiTarget()` succeeds but `CgiTarget::scriptPath` is empty. Meaning?",
-		options: [
-			"The path escaped the location's root (`resolvePath()` returned \"\"): 403",
-			"The script does not exist: 404",
-			"No interpreter: 500",
-			"The script is in the current directory"
-		], answer: 0,
-		hint: "Where does `scriptPath` come from?",
-		explain: "It is `resolvePath()`'s result. Empty = escape -> 403. Existence (404) is checked by `handle()` with a stat." },
-
-	{ mode: "advanced", type: "single",
 		q: "Nothing follows the script in the URL (`/cgi-bin/x.py`). What is `PATH_INFO`, and why?",
 		options: [
 			"`/cgi-bin/x.py`, the script's own path: the 42 `cgi_tester` fails otherwise (an RFC 3875 deviation)",
@@ -392,17 +337,6 @@ QUIZ_BANK.cgi = [
 		], answer: 0,
 		hint: "One documented deviation from the RFC.",
 		explain: "The tester rebuilds the URL from `REQUEST_URI` and wants `PATH_INFO` to match it. With extra path (`/x.py/a/b`) we stay RFC-correct." },
-
-	{ mode: "advanced", type: "single",
-		q: "Script `www/cgi-bin/hello.py` (relative), `dir` = `www/cgi-bin`. What is `argv[1]`?",
-		options: [
-			"`hello.py`: the child is already in `dir`, so the file name alone is right",
-			"`www/cgi-bin/hello.py`",
-			"An absolute path built with `getcwd()`",
-			"`/cgi-bin/hello.py`"
-		], answer: 0,
-		hint: "The child `chdir`s before `execve`; `getcwd` is not in the allowed list.",
-		explain: "Relative scripts are passed by file name (also as `SCRIPT_FILENAME`); absolute ones are kept as they are." },
 
 	{ mode: "advanced", type: "single",
 		q: "What does `CgiProcess`'s destructor do, and why does it matter?",
