@@ -330,6 +330,13 @@ void	EventLoop::onReadable(Connection &connection)
 		closeConnection(connection.fd());
 }
 
+// A refused request with a body: the client may still be sending it.
+static bool	announcesBody(const HttpRequest &request)
+{
+	return (request.hasHeader("content-length")
+		|| request.hasHeader("transfer-encoding"));
+}
+
 void	EventLoop::serveRequest(Connection &connection)
 {
 	HttpRequest			&request = connection.request();
@@ -356,6 +363,8 @@ void	EventLoop::serveRequest(Connection &connection)
 		return ;
 	result = _handler.handle(request, connection.client());
 	connection.endRequest();
+	if (request.errorStatus() != 0 && announcesBody(request))
+		connection.drainBeforeClose();
 	if (result.kind == HandlerResult::CgiPending)
 	{
 		startCgi(connection, result.cgi);
@@ -430,8 +439,8 @@ void	EventLoop::endCgi(Connection &connection, CgiOutcome outcome)
 			outcome = CgiCrashed;
 		else if (state == CgiProcess::Running)
 		{
-			_orphans.push_back(cgi.get());
-			cgi.release();
+			_orphans.push_back(NULL);	// may throw: cgi still owns the script
+			_orphans.back() = cgi.release();
 		}
 	}
 	cgi.reset();	// a timed-out script is killed and reaped
@@ -548,9 +557,18 @@ void	EventLoop::checkTimeout(Connection &connection)
 			endCgi(connection, CgiTimedOut);
 		return ;
 	}
+	if (connection.lingering())
+	{
+		if (connection.idleLongerThan(LINGER_TIMEOUT_SEC)
+			|| connection.lingeringLongerThan(LINGER_TIME_SEC))
+			closeConnection(connection.fd());
+		return ;
+	}
 	if (connection.requestLongerThan(_requestTimeout))
 	{
 		connection.endRequest();
+		if (announcesBody(connection.request()))
+			connection.drainBeforeClose();
 		queueResult(connection,
 			_handler.timeout(connection.request(), connection.client()));
 	}

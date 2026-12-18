@@ -16,3 +16,14 @@ std::string	trim(const std::string &s)
 		return ("");
 	return (s.substr(begin, s.find_last_not_of(" \t") - begin + 1));
 }
+
+int	hexValue(char c)
+{
+	if (c >= '0' && c <= '9')
+		return (c - '0');
+	if (c >= 'a' && c <= 'f')
+		return (c - 'a' + 10);
+	if (c >= 'A' && c <= 'F')
+		return (c - 'A' + 10);
+	return (-1);
+}

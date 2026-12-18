@@ -298,8 +298,8 @@ subject allows; never after `recv` / `send`.)
 
 ## Still to do
 
-The handler behind the loop still returns placeholder answers, and never a CGI job;
-the loop does not change when the real ones arrive.
+The handler behind the loop still answers GET, POST and DELETE with placeholders; the
+loop does not change when the real handlers arrive.
 
 ---
 
@@ -340,4 +340,6 @@ transport (status line, `Content-Length`, open or closed), not at the page conte
 `tests/run_tests.sh` runs the real binary: HTTP over `/dev/tcp`, curl reusing a
 keep-alive connection, 400 without `Host`, `SIGINT` -> 0, ports released, port
 conflict -> 1, out of memory, out of fds (`ulimit -n 16`, twenty clients: no busy loop,
-answers again afterwards).
+answers again afterwards), and CGI end to end with real scripts (`tests/cgi/`) and
+`tests/cgi_tester`: GET, POST, chunked, 300 KB through both pipes, PHP next to Python
+when `php-cgi` is installed, no script or zombie left behind.

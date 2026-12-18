@@ -7,11 +7,12 @@ the contracts between modules, and how each subject requirement maps to an owner
 
 | part | state |
 |---|---|
-| A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath |
-| B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion, CGI jobs run through the same `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
-| C - http & handlers | **in progress** - request parser (`HttpRequest`) and response builder with default error pages (`HttpResponse`) done; B/C contract (`RequestHandler`) still answers with stubs that do not use the builder yet; handlers not started |
-| CGI | **both sides built, not wired** - C describes the script as a `CgiJob`, B runs it (section 4). B: the loop runs jobs. C: finding the script, the environment, parsing the output, `finishCgi()`. Still to do once `handle()` routes requests: returning `CgiPending` from it |
-| `www/` content + Python test suite | not started |
+| A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath; paths on disk checked at load, as warnings |
+| B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion, CGI scripts run through the same `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
+| C - http & handlers | **in progress** - request parser, response builder and error pages, routing and CGI done: every request is routed and refused, sent to a CGI script, or dispatched; the GET, POST and DELETE handlers are stubs answering 200 |
+| CGI | **done**, with the bonus *multiple CGI* - C describes the script as a `CgiJob`, B runs it (section 4); Python and PHP side by side, checked with `www/cgi-bin`, `tests/cgi_tester` and chunked bodies |
+| `www/` content | **done** - a demo tree for `config/default.conf`, see [www/README.md](../www/README.md) |
+| Python test suite | not started |
 
 ---
 
@@ -102,6 +103,7 @@ Turns the config file into an immutable in-memory model and answers routing ques
 | Deduplicating `listen` into unique `host:port` listeners | |
 | `matchServer()` and `matchLocation()` resolution | |
 | `resolvePath()` - URL to filesystem path, plus containment check | |
+| Checking at load that configured paths exist | |
 
 - **Input:** a file path.
 - **Output:** an object graph that B and C query, read-only, for the process lifetime.
@@ -191,6 +193,10 @@ handling. Those belong to C's static-file handler.
 
 `load()` returns `false` and fills `Config::error()` rather than throwing, so a bad
 config can never take the process down.
+
+A path that is missing on disk (`root`, `upload_store`, `error_page`, a CGI interpreter)
+is not an error: `load()` succeeds and lists it in `Config::warnings()`, which `main`
+prints on stderr. See CONFIG_MODULE.md, *Paths on disk*.
 
 A listener maps to a **list** of candidate server blocks, not one: several `server`
 blocks may share a `host:port`. B binds the keys; C resolves the value list per request
@@ -384,12 +390,41 @@ path. With an extra path (`/x.py/a/b`) `PATH_INFO` stays RFC-correct (`/a/b`).
   with output; `CgiTimedOut` -> 504; `CgiNotStarted` -> 500. Errors use the server's
   `error_page`; keep-alive and `HEAD` follow the request.
 
-**Today:** the loop runs any `CgiPending` it gets, but `handle()` returns none yet, so
-CGI is exercised only by the tests: `tests/unit/cgi.cpp` for these three functions, the loop's tests
-through a stand-in handler (`RequestHandler`'s methods are virtual for that). Wiring
-`handle()` waits for request routing (matching the location): find the location, `findCgiTarget()`, check the
-script is a regular file (404 / 403), return `CgiPending{makeCgiJob(...)}`. `handle()`
-and `timeout()` still return placeholder answers.
+**In `handle()`:** once routing has passed (location, redirect, method, `root`),
+`findCgiTarget()` decides whether the request is CGI. If it is, the script must be a
+regular file the server may read (`checkFile()`, `FileUtils.hpp`): missing -> 404, a
+directory or unreadable file -> 403, a location without `root` -> 404 (no files there,
+as for GET). Then `handle()` returns `CgiPending{makeCgiJob(...)}`. The script needs no
+execute bit: the interpreter runs it.
+
+**Tests:** `tests/unit/cgi.cpp` checks the three functions and the job `handle()`
+returns (`tests/configs/valid/cgi.conf`); the loop's tests run hand-made jobs through a
+stand-in handler (`RequestHandler`'s methods are virtual for that);
+`tests/run_tests.sh` runs the scripts in `tests/cgi/` and `tests/cgi_tester` through
+the real server: query, `PATH_INFO`, `HTTP_*`, POST and chunked bodies, 300 KB both
+ways, 502 / 302 / 404 / 403, no zombie left. The PHP checks run when
+`/usr/bin/php-cgi` is installed and are skipped otherwise.
+
+**Several interpreters (bonus).** A location may list several `cgi_ext` lines; the
+extension of the script picks the interpreter, so nothing else changes per language.
+`config/default.conf` maps `.py` to `python3` and `.php` to `php-cgi`. PHP needs no
+special case in the server, but `php-cgi` is strict about its environment:
+
+- `REDIRECT_STATUS` must be set, or `php-cgi` refuses to run the script
+  (`cgi.force_redirect`, its protection against being called directly).
+- It opens the script from `SCRIPT_FILENAME`, not from `argv`. The relative name
+  (`hello.php`) works because the child is already in the script's directory.
+- It parses the query and a form body itself (`$_GET`, `$_POST`), from
+  `QUERY_STRING`, `CONTENT_TYPE` and `CONTENT_LENGTH`; a chunked upload reaches it as
+  a plain body with its de-chunked length.
+- `http_response_code()` and `header("Location: ...")` become `Status` and `Location`
+  lines; a fatal error becomes `Status: 500`. Its error messages go to stderr, which the
+  script shares with the server, so they end up in the server's log.
+
+Where `php-cgi` is not installed, `webserv -t` warns about the interpreter, and a
+`.php` request gets 502: the child cannot `execve` and writes nothing. The demo scripts
+`www/cgi-bin/hello.py` and `hello.php` show a form that posts to itself, so both run
+from a browser, GET and POST.
 
 ---
 
@@ -399,13 +434,18 @@ and `timeout()` still return placeholder answers.
 2. **B** — `poll()` reports the client is readable; `recv()` into its input buffer.
 3. **C** — `feed()` the new bytes. At `HeadersDone`, `bodyLimit()` sets the location's
    body limit before the body is read. Not complete yet? Return to the loop.
-4. **C** — normalise the URI: strip the query string, percent-decode, resolve `.` / `..`.
+4. **C** — normalise the target (`normalizeTarget()`, `Uri.hpp`): split off the query,
+   percent-decode, resolve `.` / `..`. Bad input is 400. An absolute-form target
+   (`GET http://host:8080/a HTTP/1.1`, RFC 9112 section 3.2.2) was already reduced to
+   `/a` by the parser, and its `host:8080` replaces the `Host` header.
 5. **A** — resolve `host:port` + `Host` to a `ServerConfig`, then the normalised path to
-   a `LocationConfig`, then `resolvePath()` to a filesystem path.
-6. **C** — enforce the location's rules: allowed method (405), body size (413),
-   redirect (301), empty path from `resolvePath()` (403).
-7. **C** — run the handler: read a file, generate an autoindex page, store an upload,
-   delete a file, or start a CGI.
+   a `LocationConfig` (none: 404).
+6. **C** — enforce the location's rules, in this order: redirect (its `return` code,
+   with `Location`), allowed method (405, with `Allow`), then `resolvePath()` (empty: 403).
+   The body limit (413) was already applied at `HeadersDone`.
+7. **C** — dispatch with a `Route` (`Route.hpp`) to the handler: a `cgi_ext` match starts
+   a CGI, otherwise GET reads a file or lists a folder, POST stores an upload, DELETE
+   deletes a file.
 8. **C** — serialize status line, headers, and body into one buffer.
 9. **B** — `poll()` reports the client is writable; `send()` part of the buffer.
    Repeat until drained.
@@ -457,6 +497,26 @@ Two rules that matter more than the algorithm:
   also matches `/assetsfoo`. Requiring the match to end at a `/` or end-of-string avoids
   that surprise. It deviates from nginx; nothing in the evaluation tests it.
 
+### Routing rules
+
+Decisions checked by `tests/unit/routing.cpp`:
+
+- **`..` above `/` is 400**, as in nginx: `/uploads/../../etc/passwd` is refused while
+  cleaning, before any location is matched. So are bad `%` escapes and escaped control
+  bytes (`%00`-`%1F`, `%7F`).
+- **A location without `allow_methods` accepts GET only.** Forgetting the line makes a
+  location read-only, never writable. nginx allows every method there, but has no
+  DELETE handler; this server will.
+- **HEAD is allowed only where it is listed.** `allow_methods` does not accept `HEAD`
+  today, so HEAD always gets 405, as the 42 tester expects for `/`.
+- **A location without `root` is not refused with 403.** `route.file` is then empty and
+  the method handler decides (GET: 404; POST uses `upload_store`). The 403 check runs
+  whenever a root is set.
+- **`bodyLimit()` uses the same cleaned path**, so `/upload/../x` cannot borrow
+  `/upload`'s larger limit.
+- **CGI comes after these checks**: a script in a location that refuses the method
+  gets 405, never runs. Missing script 404, not a readable regular file 403 (section 4).
+
 ### `root` semantics
 
 The subject's example is **alias** semantics, not nginx's `root`:
@@ -490,6 +550,12 @@ Decisions baked in:
 - Body sizes are **plain bytes**, no `1m` / `10M` suffixes.
 - Presence of `upload_store` means uploads are authorised; there is no separate toggle.
 - `error_page` takes **one code per directive**.
+- `return` only redirects: the code must be 301, 302, 303, 307 or 308, and the second
+  argument is the `Location`. nginx also allows `return 200 text`; the subject asks
+  only for redirection.
+- A `cgi_ext` interpreter must be an **absolute path**. The script runs in its own
+  directory (the child `chdir`s there before `execve`), so a relative interpreter
+  would be looked up from the wrong place, and there is no `getcwd` to fix it up.
 
 ---
 
@@ -503,16 +569,18 @@ include/
   net/      Socket.hpp  EventLoop.hpp  Connection.hpp                  (B)   exists
   http/     HttpRequest.hpp  RequestHandler.hpp  HttpResponse.hpp    (C)   exists
             HttpStatus.hpp  ErrorPage.hpp  HttpUtils.hpp  FileUtils.hpp
+            Uri.hpp  Route.hpp
             Cgi.hpp        CgiTarget, environment, output parsing    (C)   exists
   net/      CgiProcess.hpp running a CgiJob: pipes, fork, kill, reap (B)   exists
   bonus/    bonus-only headers
 src/
   config/  net/  http/  main.cpp                                           exists
 tests/
-  configs/  valid/ and invalid/ fixtures
+  configs/  valid/, invalid/ and warn/ fixtures
+  cgi/      scripts for the CGI checks; cgi_tester, tester: the 42 binaries
   unit/     config.cpp  matching.cpp  paths.cpp  listener.cpp  loop.cpp
             connection.cpp  http_request.cpp  handler.cpp
-            http_response.cpp  cgi.cpp                     - run by tests/run_tests.sh
+            http_response.cpp  uri.cpp  routing.cpp  cgi.cpp    - run by tests/run_tests.sh
 ```
 
 `Listener` lives in `config/`, not `net/`: A produces it, B only consumes it. Keeping it
@@ -522,8 +590,8 @@ on A's side means B depends on A's headers and never the reverse.
 
 ```
 ./webserv [file]        run: bind every listener, serve
-./webserv -t [file]     test the config: verdict on stderr, exit 0 / 1       (nginx -t)
-./webserv -T [file]     test and dump: config on stdout, verdict on stderr  (nginx -T)
+./webserv -t [file]     test the config: warnings and verdict on stderr, exit 0 / 1  (nginx -t)
+./webserv -T [file]     test and dump: config on stdout, verdict on stderr         (nginx -T)
 ```
 
 Split the Makefile source list per owner so three people adding files never collide on

@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cctype>
 #include <sstream>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static std::string	toLower(const std::string &text)
 {
@@ -40,6 +42,39 @@ static std::string	stripPort(const std::string &hostHeader)
 	return (host);
 }
 
+static std::string	toString(int value)
+{
+	std::ostringstream	out;
+
+	out << value;
+	return (out.str());
+}
+
+static std::string	pathProblem(const std::string &path, bool directory,
+						int mode, const std::string &denied)
+{
+	struct stat	info;
+
+	if (path.empty())
+		return ("");
+	if (stat(path.c_str(), &info) != 0)
+		return ("not found");
+	if (directory && !S_ISDIR(info.st_mode))
+		return ("is not a directory");
+	if (!directory && !S_ISREG(info.st_mode))
+		return ("is not a regular file");
+	if (access(path.c_str(), mode) != 0)
+		return (denied);
+	return ("");
+}
+
+static std::string	serverLabel(const ServerConfig &server)
+{
+	if (!server.serverNames.empty())
+		return (server.serverNames[0]);
+	return (server.listens[0].key());
+}
+
 Config::Config()
 {
 }
@@ -59,6 +94,11 @@ const std::string	&Config::error() const
 	return (_error);
 }
 
+const std::vector<std::string>	&Config::warnings() const
+{
+	return (_warnings);
+}
+
 bool	Config::load(const std::string &path)
 {
 	ConfigTokenizer	tokenizer;
@@ -67,6 +107,7 @@ bool	Config::load(const std::string &path)
 	_servers.clear();
 	_listeners.clear();
 	_error.clear();
+	_warnings.clear();
 	if (!tokenizer.tokenize(path))
 	{
 		_error = tokenizer.error();
@@ -82,6 +123,7 @@ bool	Config::load(const std::string &path)
 		return (false);
 	inherit();
 	collectListeners();
+	checkPaths(path);
 	return (true);
 }
 
@@ -234,6 +276,54 @@ void	Config::collectListeners()
 				_listeners.push_back(listener);
 		}
 	}
+}
+
+void	Config::checkPaths(const std::string &path)
+{
+	std::map<int, std::string>::const_iterator			page;
+	std::map<std::string, std::string>::const_iterator	cgi;
+	std::string											where;
+	std::string											at;
+	std::size_t											i;
+	std::size_t											j;
+
+	for (i = 0; i < _servers.size(); i++)
+	{
+		const ServerConfig	&server = _servers[i];
+
+		where = path + ": server " + serverLabel(server);
+		warnPath(where, "root", server.root, pathProblem(server.root, true,
+			R_OK | X_OK, "is not readable"));
+		for (page = server.errorPages.begin();
+			page != server.errorPages.end(); ++page)
+			warnPath(where, "error_page " + toString(page->first), page->second,
+				pathProblem(page->second, false, R_OK, "is not readable"));
+		for (j = 0; j < server.locations.size(); j++)
+		{
+			const LocationConfig	&location = server.locations[j];
+
+			at = where + ", location " + location.path;
+			if (location.hasRoot)
+				warnPath(at, "root", location.root, pathProblem(location.root,
+					true, R_OK | X_OK, "is not readable"));
+			warnPath(at, "upload_store", location.uploadStore,
+				pathProblem(location.uploadStore, true, W_OK | X_OK,
+					"is not writable"));
+			for (cgi = location.cgiExt.begin();
+				cgi != location.cgiExt.end(); ++cgi)
+				warnPath(at, "cgi_ext " + cgi->first, cgi->second,
+					pathProblem(cgi->second, false, X_OK, "is not executable"));
+		}
+	}
+}
+
+void	Config::warnPath(const std::string &where, const std::string &directive,
+			const std::string &value, const std::string &problem)
+{
+	if (problem.empty())
+		return ;
+	_warnings.push_back(where + ": " + directive + " '" + value + "' "
+		+ problem);
 }
 
 bool	Config::hasServerOn(const Listener &listener) const

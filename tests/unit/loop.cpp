@@ -423,6 +423,37 @@ static void	testHttp10(const Config &config)
 	close(client);
 }
 
+// The client sends its whole body without reading: the server answers 413
+// early, then must read and drop the rest. Closing at once would reset the
+// connection, and the client's sends and the 413 with it.
+static void	testRefusedBodyStillSent(EventLoop &loop)
+{
+	const std::size_t	total = 2000000;
+	const std::string	chunk(65536, 'x');
+	std::size_t			sent;
+	ssize_t				n;
+	int					client;
+
+	client = connectTo(8800);
+	spin(loop, 2);
+	sendAll(client, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 2000000\r\n\r\n");
+	sent = 0;
+	for (int i = 0; i < 2000 && sent < total; i++)
+	{
+		n = send(client, chunk.data(), std::min(chunk.size(), total - sent),
+				MSG_DONTWAIT | MSG_NOSIGNAL);
+		if (n > 0)
+			sent += static_cast<std::size_t>(n);
+		spin(loop, 1);
+	}
+	checkCount("413 sent early: the whole body still goes through", sent, total);
+	check("and the 413 arrives after it", hasStatus(readAll(client), "413"));
+	close(client);
+	for (int i = 0; i < 2000 && loop.connectionCount() > 0; i++)
+		spin(loop, 1);
+	checkCount("closed once the client closes", loop.connectionCount(), 0);
+}
+
 static void	testRefused(const Config &config)
 {
 	EventLoop					loop(config);
@@ -448,8 +479,10 @@ static void	testRefused(const Config &config)
 	spin(loop, 4);
 	check("body over client_max_body_size: 413 before the body is sent",
 		hasStatus(readAll(client), "413"));
-	checkCount("413 closes", loop.connectionCount(), 0);
 	close(client);
+	spin(loop, 2);
+	checkCount("413 closes once the client closes", loop.connectionCount(), 0);
+	testRefusedBodyStillSent(loop);
 }
 
 static void	testRequestDeadline(const Config &config)

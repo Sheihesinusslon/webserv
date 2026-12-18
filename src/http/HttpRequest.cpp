@@ -51,6 +51,27 @@ static bool	looksLikeVersion(const std::string &v)
 		&& std::isdigit(static_cast<unsigned char>(v[7])));
 }
 
+// RFC 9112 section 3.2.2: a server must accept the absolute form too.
+// "http://host:8080/a?b" -> target "/a?b", authority "host:8080".
+static bool	splitAbsoluteForm(std::string &target, std::string &authority)
+{
+	const std::string	scheme = "http://";
+	size_t				end;
+
+	if (toLower(target.substr(0, scheme.size())) != scheme)
+		return (true);
+	end = target.find_first_of("/?", scheme.size());
+	if (end == std::string::npos)
+		end = target.size();
+	authority = target.substr(scheme.size(), end - scheme.size());
+	if (authority.empty() || authority.find('@') != std::string::npos)
+		return (false);
+	target.erase(0, end);
+	if (target.empty() || target[0] == '?')
+		target.insert(0, "/");
+	return (true);
+}
+
 HttpRequest::HttpRequest()
 	: _state(Incomplete), _step(RequestLine), _error(0),
 	_maxBodySize(DEFAULT_CLIENT_MAX_BODY_SIZE), _headerBytes(0),
@@ -128,8 +149,9 @@ bool	HttpRequest::parseRequestLine()
 	_target = line.substr(sp1 + 1, sp2 - sp1 - 1);
 	_version = line.substr(sp2 + 1);
 
-	if (!isToken(_method) || _target.empty() || _target[0] != '/'
-		|| hasBadByte(_target, false) || !looksLikeVersion(_version))
+	if (!isToken(_method) || hasBadByte(_target, false)
+		|| !splitAbsoluteForm(_target, _authority)
+		|| _target.empty() || _target[0] != '/' || !looksLikeVersion(_version))
 		return (fail(400));
 	if (!isKnownMethod(_method))
 		return (fail(501));
@@ -183,6 +205,8 @@ bool	HttpRequest::storeHeader(const std::string &line)
 
 bool	HttpRequest::finishHeaders()
 {
+	if (!_authority.empty())
+		_headers["host"] = _authority;	// the target's host wins over Host
 	if (_version == "HTTP/1.1" && !hasHeader("host"))
 		return (fail(400));
 	if (!checkBodyHeaders())
@@ -190,17 +214,6 @@ bool	HttpRequest::finishHeaders()
 	_step = WaitLimit;
 	_state = HeadersDone;
 	return (true);
-}
-
-static int	hexValue(char c)
-{
-	if (c >= '0' && c <= '9')
-		return (c - '0');
-	if (c >= 'a' && c <= 'f')
-		return (c - 'a' + 10);
-	if (c >= 'A' && c <= 'F')
-		return (c - 'A' + 10);
-	return (-1);
 }
 
 // Called from finishHeaders(), before the HeadersDone pause.
@@ -419,6 +432,7 @@ void	HttpRequest::reset()
 	_chunked = false;
 	_method.clear();
 	_target.clear();
+	_authority.clear();
 	_version.clear();
 	_headers.clear();
 	_body.clear();

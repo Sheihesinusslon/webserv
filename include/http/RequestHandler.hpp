@@ -8,6 +8,7 @@
 # include "config/Config.hpp"
 # include "config/Listener.hpp"
 # include "http/HttpRequest.hpp"
+# include "http/Route.hpp"
 
 /*
 ** The contract between the event loop (net, B) and the HTTP layer (http, C).
@@ -97,6 +98,11 @@ public:
 								CgiOutcome outcome) const;
 
 private:
+	const ServerConfig	*serverFor(const HttpRequest &request,
+							const Client &client) const;
+	int					findRoute(const HttpRequest &request,
+							const Client &client, Route &route) const;
+
 	const Config	&_config;
 };
 

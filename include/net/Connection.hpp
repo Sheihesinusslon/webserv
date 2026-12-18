@@ -30,6 +30,11 @@ public:
 	bool			shouldClose() const;
 	bool			finished() const;
 
+	// Lingering close: a client may still send a refused body.
+	void			drainBeforeClose();
+	bool			lingering() const;
+	bool			lingeringLongerThan(int seconds) const;
+
 	void			touch();
 	bool			idleLongerThan(int seconds) const;
 
@@ -55,9 +60,11 @@ private:
 	std::string	_out;
 	std::size_t	_sent;
 	bool		_close;
+	bool		_drain;
 	bool		_readClosed;
 	std::time_t	_lastActivity;
 	std::time_t	_requestStart;	// 0: no request in progress
+	std::time_t	_lingerStart;	// 0: not lingering
 	CgiProcess	*_cgi;			// NULL: no script running
 };
 

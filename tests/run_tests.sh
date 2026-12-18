@@ -91,6 +91,10 @@ expect_output "names the bad directive"  "autoindeks"               $CHECK tests
 expect_output "names the bad method"     "PATCH"                    $CHECK tests/configs/invalid/bad_method.conf
 expect_output "reports missing listen"   "no 'listen'"              $CHECK tests/configs/invalid/no_listen.conf
 expect_output "reports duplicate loc"    "duplicate location '/a'"  $CHECK tests/configs/invalid/duplicate_location.conf
+expect_output "relative interpreter"     "cgi interpreter must be an absolute path, got 'python3'" \
+	$CHECK tests/configs/invalid/cgi_relative_interpreter.conf
+expect_output "return only redirects"    "invalid redirect code '200'" \
+	$CHECK tests/configs/invalid/return_not_redirect.conf
 
 echo "-- server blocks must stay reachable"
 expect_output "duplicate server_name"    "duplicate server_name 'shop.test' on listener 0.0.0.0:8300" \
@@ -103,6 +107,38 @@ expect_output "junk host rejected"       "invalid listen value" \
 	$CHECK tests/configs/invalid/bad_listen_host.conf
 expect_output "junk host with port too"  "invalid listen value" \
 	$CHECK tests/configs/invalid/bad_listen_host_port.conf
+
+echo "-- paths on disk: a bad path is a warning, not an error"
+for CONF in tests/configs/warn/*.conf; do
+	run_test      "warn    $(basename "$CONF") loads"   0         $CHECK "$CONF"
+	expect_output "warn    $(basename "$CONF") warns"   "warning:" $CHECK "$CONF"
+done
+if $CHECK tests/configs/valid/paths_exist.conf 2>&1 | grep -q "warning:"; then
+	ko "existing paths: no warning"
+else
+	ok "existing paths: no warning"
+fi
+expect_output "missing root"             "server 0.0.0.0:8601: root 'tests/configs/no_such_dir' not found" \
+	$CHECK tests/configs/warn/root_missing.conf
+expect_output "root is a file"           "root 'tests/configs/valid/minimal.conf' is not a directory" \
+	$CHECK tests/configs/warn/root_not_dir.conf
+expect_output "missing location root"    "location /kapouet: root 'tests/configs/no_such_dir' not found" \
+	$CHECK tests/configs/warn/location_root_missing.conf
+expect_output "missing error page"       "error_page 404 'tests/configs/no_such_page.html' not found" \
+	$CHECK tests/configs/warn/error_page_missing.conf
+expect_output "error page is a dir"      "error_page 500 'tests/configs' is not a regular file" \
+	$CHECK tests/configs/warn/error_page_dir.conf
+expect_output "missing upload_store"     "location /uploads: upload_store 'tests/configs/no_such_dir' not found" \
+	$CHECK tests/configs/warn/upload_store_missing.conf
+expect_output "missing interpreter"      "cgi_ext .py '/no/such/python3' not found" \
+	$CHECK tests/configs/warn/cgi_missing.conf
+expect_output "interpreter not runnable" "cgi_ext .py '/etc/hosts' is not executable" \
+	$CHECK tests/configs/warn/cgi_not_executable.conf
+if [ -z "$($CHECK tests/configs/warn/root_missing.conf 2>/dev/null)" ]; then
+	ok "warnings go to stderr"
+else
+	ko "warnings go to stderr"
+fi
 
 echo "-- server: bind, answer HTTP, stop on SIGINT"
 SOCK_OUT="$(mktemp /tmp/webserv_sock.XXXXXX)"
@@ -230,6 +266,74 @@ kill -INT $SOCK_PID 2>/dev/null
 wait $SOCK_PID 2>/dev/null
 rm -f "$SOCK_OUT"
 
+echo "-- CGI: scripts run through the event loop"
+# cgi_ext needs an absolute interpreter, so the cgi_tester line is added here.
+CGI_CONF="$(mktemp /tmp/webserv_cgi.XXXXXX)"
+CGI_TMP="$(mktemp -d /tmp/webserv_cgi.XXXXXX)"
+sed "s|cgi_ext .py /usr/bin/python3;|&\n\t\tcgi_ext .bla $PWD/tests/cgi_tester;|" \
+	tests/configs/valid/cgi.conf > "$CGI_CONF"
+$BIN "$CGI_CONF" > /dev/null 2>&1 &
+SOCK_PID=$!
+( sleep 20; kill -9 $SOCK_PID 2>/dev/null ) 2>/dev/null &
+WATCHDOG=$!
+sleep 0.3
+CGI=http://127.0.0.1:8930/cgi-bin
+cgi_expect()
+{
+	NAME=$1
+	NEEDLE=$2
+	shift 2
+	if curl -s -i --max-time 5 "$@" 2>/dev/null | tr -d '\r' | grep -qF -- "$NEEDLE"; then
+		ok "$NAME"
+	else
+		ko "$NAME (missing: $NEEDLE)"
+	fi
+}
+cgi_expect "GET runs the script"         "HTTP/1.1 200 OK"            "$CGI/echo.py"
+cgi_expect "query string"                "QUERY_STRING=a=1&b=%20"     "$CGI/echo.py?a=1&b=%20"
+cgi_expect "path info"                   "PATH_INFO=/x/y"             "$CGI/echo.py/x/y"
+cgi_expect "headers as HTTP_*"           "HTTP_X_TEST=yes"            -H "X-Test: yes" "$CGI/echo.py"
+cgi_expect "runs in the script's dir"    "cwd=cgi"                    "$CGI/echo.py"
+cgi_expect "POST body on stdin"          "body=name=ana"              -d "name=ana" "$CGI/echo.py"
+cgi_expect "POST CONTENT_LENGTH"         "CONTENT_LENGTH=8"           -d "name=ana" "$CGI/echo.py"
+cgi_expect "chunked body, de-chunked"    "body=sent in chunks"        -H "Transfer-Encoding: chunked" \
+	--data-binary "sent in chunks" "$CGI/echo.py"
+cgi_expect "chunked CONTENT_LENGTH"      "CONTENT_LENGTH=14"          -H "Transfer-Encoding: chunked" \
+	--data-binary "sent in chunks" "$CGI/echo.py"
+cgi_expect "output without headers: 502" "HTTP/1.1 502"               "$CGI/bad.py"
+cgi_expect "Location alone: 302"         "HTTP/1.1 302"               "$CGI/redirect.py"
+cgi_expect "missing script: 404"         "HTTP/1.1 404"               "$CGI/missing.py"
+cgi_expect "directory as script: 403"    "HTTP/1.1 403"               "$CGI/dir.py"
+cgi_expect "cgi_tester GET"              "HTTP/1.1 200 OK"            "$CGI/youpi.bla"
+cgi_expect "cgi_tester POST"             "HELLO TESTER"               -d "hello tester" "$CGI/youpi.bla"
+# larger than a pipe buffer both ways: the loop must interleave writes and reads
+head -c 300000 /dev/urandom > "$CGI_TMP/in"
+curl -s --max-time 5 --data-binary @"$CGI_TMP/in" -o "$CGI_TMP/out" "$CGI/cat.py" 2>/dev/null
+if cmp -s "$CGI_TMP/in" "$CGI_TMP/out"; then ok "300 KB body echoed intact"; else ko "300 KB body echoed intact"; fi
+# a second interpreter in the same location (bonus: multiple CGI)
+if [ -x /usr/bin/php-cgi ]; then
+	cgi_expect "php: GET, query parsed"     "get.name=ana b"             "$CGI/info.php?name=ana%20b"
+	cgi_expect "php: path info"             "path_info=/x/y"             "$CGI/info.php/x/y"
+	cgi_expect "php: form POST parsed"      "post.name=bob"              -d "name=bob" "$CGI/info.php"
+	cgi_expect "php: chunked form POST"     "post.name=chunky"           -H "Transfer-Encoding: chunked" \
+		-d "name=chunky" "$CGI/info.php"
+	cgi_expect "php: status from the script" "HTTP/1.1 404"             "$CGI/info.php?status=404"
+	cgi_expect "php: Location: 302"         "Location: /elsewhere"       "$CGI/info.php?go=/elsewhere"
+	cgi_expect "php: fatal error: 500"      "HTTP/1.1 500"               "$CGI/fatal.php"
+	CONNECTS=$(curl -s -o /dev/null -o /dev/null --max-time 5 -w '%{num_connects} %{http_code} ' \
+		"$CGI/echo.py" "$CGI/info.php" 2>/dev/null)
+	if [ "$CONNECTS" = "1 200 0 200 " ]; then ok "python then php on one connection"; else ko "python then php on one connection ($CONNECTS)"; fi
+else
+	echo "SKIP php: /usr/bin/php-cgi not installed"
+fi
+if [ -z "$(ps -o pid= --ppid $SOCK_PID 2>/dev/null)" ]; then ok "no script left running"; else ko "no script left running"; fi
+if ps -o stat= --ppid $SOCK_PID 2>/dev/null | grep -q Z; then ko "no zombie"; else ok "no zombie"; fi
+if kill -0 $SOCK_PID 2>/dev/null; then ok "server keeps running"; else ko "server keeps running"; fi
+kill -INT $SOCK_PID 2>/dev/null
+wait $SOCK_PID 2>/dev/null
+kill $WATCHDOG 2>/dev/null; wait $WATCHDOG 2>/dev/null
+rm -rf "$CGI_CONF" "$CGI_TMP"
+
 echo "-- unit tests: config, loop, http"
 UNIT_SRC="src/config/Config.cpp src/config/ConfigParser.cpp \
 	src/config/ConfigTokenizer.cpp src/config/Listener.cpp \
@@ -238,7 +342,7 @@ UNIT_SRC="src/config/Config.cpp src/config/ConfigParser.cpp \
 	src/net/Socket.cpp \
 	src/http/Cgi.cpp src/http/HttpRequest.cpp src/http/RequestHandler.cpp \
 	src/http/FileUtils.cpp src/http/HttpStatus.cpp src/http/HttpUtils.cpp \
-	src/http/HttpResponse.cpp src/http/ErrorPage.cpp"
+	src/http/HttpResponse.cpp src/http/ErrorPage.cpp src/http/Uri.cpp"
 UNIT_CXXFLAGS="${UNIT_CXXFLAGS:--Wall -Wextra -Werror -std=c++98}"
 for UNIT_TEST in tests/unit/*.cpp; do
 	UNIT_BIN="$(mktemp -u /tmp/webserv_unit.XXXXXX)"
