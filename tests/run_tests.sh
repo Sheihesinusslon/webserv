@@ -342,7 +342,8 @@ UNIT_SRC="src/config/Config.cpp src/config/ConfigParser.cpp \
 	src/net/Socket.cpp \
 	src/http/Cgi.cpp src/http/HttpRequest.cpp src/http/RequestHandler.cpp \
 	src/http/FileUtils.cpp src/http/HttpStatus.cpp src/http/HttpUtils.cpp \
-	src/http/HttpResponse.cpp src/http/ErrorPage.cpp src/http/Uri.cpp"
+	src/http/HttpResponse.cpp src/http/ErrorPage.cpp src/http/Uri.cpp \
+	src/http/StaticFile.cpp"
 UNIT_CXXFLAGS="${UNIT_CXXFLAGS:--Wall -Wextra -Werror -std=c++98}"
 for UNIT_TEST in tests/unit/*.cpp; do
 	UNIT_BIN="$(mktemp -u /tmp/webserv_unit.XXXXXX)"

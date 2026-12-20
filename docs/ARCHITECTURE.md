@@ -9,7 +9,7 @@ the contracts between modules, and how each subject requirement maps to an owner
 |---|---|
 | A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath; paths on disk checked at load, as warnings |
 | B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion, CGI scripts run through the same `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
-| C - http & handlers | **in progress** - request parser, response builder and error pages, routing and CGI done: every request is routed and refused, sent to a CGI script, or dispatched; the GET, POST and DELETE handlers are stubs answering 200 |
+| C - http & handlers | **in progress** - request parser, response builder and error pages, routing, CGI and GET on files done: every request is routed and refused, sent to a CGI script, or dispatched; GET serves files (autoindex listing to come), the POST and DELETE handlers are stubs answering 200 |
 | CGI | **done**, with the bonus *multiple CGI* - C describes the script as a `CgiJob`, B runs it (section 4); Python and PHP side by side, checked with `www/cgi-bin`, `tests/cgi_tester` and chunked bodies |
 | `www/` content | **done** - a demo tree for `config/default.conf`, see [www/README.md](../www/README.md) |
 | Python test suite | not started |
@@ -516,6 +516,26 @@ Decisions checked by `tests/unit/routing.cpp`:
   `/upload`'s larger limit.
 - **CGI comes after these checks**: a script in a location that refuses the method
   gets 405, never runs. Missing script 404, not a readable regular file 403 (section 4).
+
+### GET on files
+
+`serveStatic()` (`StaticFile.hpp`) answers a GET that is not CGI, from `route.file`.
+Checked by `tests/unit/static_file.cpp`; the status codes are nginx's.
+
+| Request | Answer |
+|---|---|
+| a regular file | 200, `Content-Type` from the extension (`mimeType()`), unknown: `application/octet-stream` |
+| a folder, URL without `/` at the end | 301, `Location:` the same URL with `/` (encoded, query kept) |
+| a folder, URL with `/` | its `index` file, 200 |
+| no index file | the listing if `autoindex on` (#12), otherwise 403 |
+| index there but not readable | 403 |
+| a file with `/` at the end (`/style.css/`) | 404 |
+| missing / not readable / location without `root` | 404 / 403 / 404 |
+| the file cannot be opened (e.g. out of fds) | 500 |
+
+The 301 matters for relative links: on `/gallery` a link to `one.txt` resolves to
+`/one.txt`, on `/gallery/` to `/gallery/one.txt`. The whole file is read into memory
+(`readFile()`), which suits the sizes this server serves.
 
 ### `root` semantics
 
