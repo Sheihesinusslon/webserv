@@ -18,4 +18,12 @@
 bool	normalizeTarget(const std::string &target, std::string &path,
 			std::string &query);
 
+/*
+** The way back, for a Location header: percent-encodes every byte that may
+** not appear in a URL path as is (RFC 3986 section 3.3). "/" stays.
+**
+**   "/my photos/"  ->  "/my%20photos/"
+*/
+std::string	encodePath(const std::string &path);
+
 #endif
