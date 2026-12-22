@@ -102,6 +102,8 @@ private:
 							const Client &client) const;
 	int					findRoute(const HttpRequest &request,
 							const Client &client, Route &route) const;
+	bool				scriptMissing(const HttpRequest &request,
+							const Client &client) const;
 
 	const Config	&_config;
 };

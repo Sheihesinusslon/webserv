@@ -297,7 +297,8 @@ enum CgiOutcome { CgiExited, CgiCrashed, CgiTimedOut, CgiNotStarted };
 ```
 
 ```
-  C  handle()       checks the script is a regular file (404 / 403 otherwise),
+  C  handle()       checks the script: a directory or unreadable file is 403; a
+                    missing one still runs (the interpreter decides),
                     builds argv + env                      -> CgiPending{job}
   B  start          pipe + fork; the parent's two ends O_NONBLOCK (the child's stay
                     blocking, as scripts expect)
@@ -316,7 +317,8 @@ enum CgiOutcome { CgiExited, CgiCrashed, CgiTimedOut, CgiNotStarted };
   B  client gone    kill + waitpid, close both fds         -> finishCgi is not called
                     (seen when poll() reports an error or hang-up on the socket;
                     a client that only sends FIN is noticed when the answer is sent)
-  C  finishCgi()    CgiExited: parse the CGI headers and body (502 if they are invalid)
+  C  finishCgi()    CgiExited: parse the CGI headers and body (502 if they are invalid,
+                    404 if they are and the script does not exist)
 ```
 
 Each fd and the pid have **one owner from creation to close: B**. C makes no syscall
@@ -386,16 +388,23 @@ path. With an extra path (`/x.py/a/b`) `PATH_INFO` stays RFC-correct (`/a/b`).
   with our reason phrase; `Location` without `Status` gives 302; a `Content-Length`
   cuts the body, and one longer than the output is a 502; without it the body runs to
   EOF. Other headers pass through, except those `HttpResponse` writes itself.
-- **`finishCgi()`**: `CgiExited` -> the parsed answer, or 502; `CgiCrashed` -> 502 even
+- **`finishCgi()`**: `CgiExited` -> the parsed answer, or 502 (404 when the script file
+  does not exist: that is why the answer is missing); `CgiCrashed` -> 502 even
   with output; `CgiTimedOut` -> 504; `CgiNotStarted` -> 500. Errors use the server's
   `error_page`; keep-alive and `HEAD` follow the request.
 
 **In `handle()`:** once routing has passed (location, redirect, method, `root`),
 `findCgiTarget()` decides whether the request is CGI. If it is, the script must be a
-regular file the server may read (`checkFile()`, `FileUtils.hpp`): missing -> 404, a
-directory or unreadable file -> 403, a location without `root` -> 404 (no files there,
-as for GET). Then `handle()` returns `CgiPending{makeCgiJob(...)}`. The script needs no
-execute bit: the interpreter runs it.
+regular file the server may read (`checkFile()`, `FileUtils.hpp`): a directory or
+unreadable file -> 403, a location without `root` -> 404 (no files there, as for GET).
+Then `handle()` returns `CgiPending{makeCgiJob(...)}`. The script needs no execute bit:
+the interpreter runs it.
+
+**A missing script still runs**, as nginx hands any matching URL to FastCGI without
+looking at the disk. The 42 tester requires it: `POST /directory/youpla.bla` must reach
+`cgi_tester`, which answers without reading the file. Where the interpreter needs the
+file, it writes no valid answer (`python3 missing.py` prints nothing), and
+`finishCgi()` answers 404 instead of 502 because the file is not there.
 
 **Tests:** `tests/unit/cgi.cpp` checks the three functions and the job `handle()`
 returns (`tests/configs/valid/cgi.conf`); the loop's tests run hand-made jobs through a
@@ -545,7 +554,8 @@ Decisions checked by `tests/unit/routing.cpp`:
 - **`bodyLimit()` uses the same cleaned path**, so `/upload/../x` cannot borrow
   `/upload`'s larger limit.
 - **CGI comes after these checks**: a script in a location that refuses the method
-  gets 405, never runs. Missing script 404, not a readable regular file 403 (section 4).
+  gets 405, never runs. Not a readable regular file 403; a missing one runs, and 404 if
+  it gives no valid answer (section 4).
 
 ### GET on files
 
@@ -557,11 +567,14 @@ Checked by `tests/unit/static_file.cpp`; the status codes are nginx's.
 | a regular file | 200, `Content-Type` from the extension (`mimeType()`), unknown: `application/octet-stream` |
 | a folder, URL without `/` at the end | 301, `Location:` the same URL with `/` (encoded, query kept) |
 | a folder, URL with `/` | its `index` file, 200 |
-| no index file | the listing if `autoindex on` (to come), otherwise 403 |
+| no index file | the listing if `autoindex on` (to come), otherwise 404 |
 | index there but not readable | 403 |
 | a file with `/` at the end (`/style.css/`) | 404 |
 | missing / not readable / location without `root` | 404 / 403 / 404 |
 | the file cannot be opened (e.g. out of fds) | 500 |
+
+A folder without an index file is 404, not nginx's 403: the 42 tester requires it
+(`GET /directory/Yeah`). An index that exists but cannot be read stays 403.
 
 The 301 matters for relative links: on `/gallery` a link to `one.txt` resolves to
 `/one.txt`, on `/gallery/` to `/gallery/one.txt`. The whole file is read into memory
@@ -653,6 +666,7 @@ src/
   config/  net/  http/  main.cpp                                           exists
 tests/
   run_tests.py  runs everything below (python3, standard library only)
+  run_tester.py the 42 tester on configs/tester.conf and YoupiBanane/
   py/       the Python suite, see TESTING.md
   configs/  valid/, invalid/ and warn/ fixtures
   cgi/      scripts for the CGI checks; cgi_tester, tester: the 42 binaries

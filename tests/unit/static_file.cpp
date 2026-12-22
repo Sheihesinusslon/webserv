@@ -138,7 +138,7 @@ static void	testDirectories(const std::string &dir)
 	check("query kept", contains(raw, "\r\nLocation: /docs/?page=2\r\n"));
 	raw = get(dir, "/my%20photos");
 	check("Location is encoded", contains(raw, "\r\nLocation: /my%20photos/\r\n"));
-	check("no index, autoindex off: 403", hasStatus(get(dir, "/gallery/"), "403 "));
+	check("no index, autoindex off: 404", hasStatus(get(dir, "/gallery/"), "404 "));
 	check("an index that is a folder is not served",
 		hasStatus(get(dir, "/odd/"), "403 "));
 }

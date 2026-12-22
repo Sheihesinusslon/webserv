@@ -12,7 +12,7 @@
 **   "/style.css"      a file                 -> 200, Content-Type text/css
 **   "/gallery"        a directory, no slash  -> 301, Location: /gallery/
 **   "/"               a directory            -> its index file, 200
-**   "/gallery/"       no index file          -> listing if autoindex (#12), else 403
+**   "/gallery/"       no index file          -> listing if autoindex (#12), else 404
 **   "/style.css/"     a file used as folder  -> 404
 **   missing / unreadable / no root           -> 404 / 403 / 404
 */

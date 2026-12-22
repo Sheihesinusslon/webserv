@@ -75,4 +75,22 @@ autoindex ones there when it lands: that is the config the evaluator will start.
 - **408**: the request deadline is 30 s in the binary; `tests/unit/loop.cpp` checks it
   with shortened clocks.
 - **Siege** and long stress runs: #22.
-- **The 42 tester** (`tests/tester`): #20.
+- **The 42 tester** (`tests/tester`): run on its own, see below.
+
+---
+
+## The 42 tester
+
+```sh
+make && python3 tests/run_tester.py     # about 5 minutes; exit 0 when the tester passes
+```
+
+`run_tester.py` starts `./webserv` on `tests/configs/tester.conf`, adds the
+`cgi_ext .bla <repo>/tests/cgi_tester` line (an interpreter must be an absolute path),
+presses Enter through the tester's intro and prints its output. `tests/YoupiBanane/` is
+the tree the tester asks for. Use a normal build: the tester sends 100 MB bodies, and
+under the sanitizers that is very slow.
+
+Two answers follow the tester rather than nginx (ARCHITECTURE.md sections 4 and 6): a
+folder without an index file is 404, not 403, and a `.bla` URL with no file behind it
+still runs `cgi_tester`.

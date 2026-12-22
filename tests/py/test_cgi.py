@@ -73,6 +73,8 @@ class Cgi(ServerCase):
 	def test_42_cgi_tester(self):
 		self.assertAnswer(cgi("youpi.bla"), 200)
 		self.assertIn(b"HELLO TESTER", post("youpi.bla", b"hello tester").body)
+		# no such file: cgi_tester answers anyway, as the 42 tester expects
+		self.assertIn(b"HELLO TESTER", post("youpla.bla", b"hello tester").body)
 
 	def test_300_kb_through_both_pipes(self):
 		data = os.urandom(300000)

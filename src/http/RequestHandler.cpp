@@ -96,8 +96,10 @@ static HandlerResult	refuse(int status, const HttpRequest &request,
 	return (finish(response, request, closeAfter(request)));
 }
 
-// A CGI request runs only an existing, readable regular file. Without a root
-// there are no files, as for GET: 404.
+// A CGI request runs the interpreter even when the script is missing, as nginx
+// hands it to FastCGI: the 42 cgi_tester answers any .bla URL. finishCgi()
+// turns a missing script that gave no valid answer into 404. A directory or an
+// unreadable file is still 403; without a root there are no files, as for GET: 404.
 static HandlerResult	startCgi(const HttpRequest &request, const Client &client,
 							const Route &route, const CgiTarget &target)
 {
@@ -108,8 +110,8 @@ static HandlerResult	startCgi(const HttpRequest &request, const Client &client,
 		status = 404;
 	else if (target.scriptPath.empty())
 		status = 403;
-	else
-		status = checkFile(target.scriptPath);
+	else if ((status = checkFile(target.scriptPath)) == 404)
+		status = 0;							// missing: the interpreter decides
 	if (status != 0)
 		return (refuse(status, request, route));
 	result.kind = HandlerResult::CgiPending;
@@ -250,7 +252,23 @@ HandlerResult	RequestHandler::finishCgi(const HttpRequest &request,
 		response = errorResponse(504, server);
 	else if (outcome == CgiNotStarted)
 		response = errorResponse(500, server);
-	else if (outcome == CgiCrashed || !parseCgiOutput(output, response))
+	else if (outcome == CgiCrashed)
 		response = errorResponse(502, server);
+	else if (!parseCgiOutput(output, response))
+		response = errorResponse(scriptMissing(request, client) ? 404 : 502, server);
 	return (finish(response, request, closeAfter(request)));
+}
+
+// The script ran without giving a valid answer: if its file does not exist,
+// that is why ("python3 missing.py" prints nothing), and the answer is 404.
+bool	RequestHandler::scriptMissing(const HttpRequest &request,
+			const Client &client) const
+{
+	Route		route;
+	CgiTarget	target;
+
+	if (findRoute(request, client, route) != 0
+		|| !findCgiTarget(*route.location, route.path, route.query, target))
+		return (false);
+	return (checkFile(target.scriptPath) == 404);
 }

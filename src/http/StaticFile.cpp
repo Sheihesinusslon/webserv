@@ -109,7 +109,8 @@ static HttpResponse	directory(const Route &route)
 			return (errorResponse(status, route.server));
 	}
 	// #12: if (route.location->autoindex) return (directoryListing(route));
-	return (errorResponse(403, route.server));
+	// nginx says 403 here; the 42 tester expects 404 (GET /directory/Yeah)
+	return (errorResponse(404, route.server));
 }
 
 HttpResponse	serveStatic(const Route &route)
