@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<title>Upload - webserv.test</title>
+	<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+	<h1>Upload</h1>
+	<p>Files are stored in <code>www/uploads</code> and served back at
+	<code>/uploads/&lt;name&gt;</code>. A name already taken gets a suffix
+	(<code>a-1.txt</code>).</p>
+	<form action="/uploads" method="post" enctype="multipart/form-data">
+		<input type="file" name="file" multiple>
+		<button type="submit">Upload</button>
+	</form>
+	<p><a href="/">Back</a></p>
+</body>
+</html>

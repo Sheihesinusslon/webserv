@@ -34,6 +34,8 @@
 # define RECV_CHUNK_SIZE 8192
 # define CGI_TIMEOUT_SEC 30	/* script still running -> killed, 504 */
 # define CGI_CHUNK_SIZE 65536	/* bytes per read from a script's stdout (a pipe holds 64 KB) */
+# define LINGER_TIMEOUT_SEC 5	/* lingering close: quiet this long -> close */
+# define LINGER_TIME_SEC 30		/* lingering close: at most this long */
 
 # define MAX_REQUEST_LINE 8192	/* longer request line -> 414 */
 # define MAX_HEADER_SIZE 8192	/* all header lines together -> 431 */

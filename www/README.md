@@ -2,8 +2,8 @@
 
 This tree is what GET / POST / DELETE / CGI open. Requests are routed and the
 scripts in `www/cgi-bin/` run (`hello.php` needs `/usr/bin/php-cgi`).
-The GET, POST and DELETE handlers are still stubs, so the other files are not
-served yet.
+GET serves the files (autoindex listing to come), POST stores uploads, DELETE removes
+them.
 
 Paths follow **alias** semantics: the location prefix is stripped, then `root` is
 prepended. So `location /assets` with inherited `root www/site` maps
@@ -19,7 +19,9 @@ prepended. So `location /assets` with inherited `root www/site` maps
 | `GET /api/status.json` | `www/second/api/status.json` |
 | `/cgi-bin/hello.py` | `www/cgi-bin/hello.py`: a form that posts to itself (Python) |
 | `/cgi-bin/hello.php` | `www/cgi-bin/hello.php`: the same in PHP |
-| POST store for `/uploads` | `www/uploads/` |
+| `/upload.html` | `www/site/upload.html`: a form that uploads files |
+| `POST /uploads` | stored in `www/uploads/`, served back at `/uploads/<name>` (`root www/uploads`) |
+| `DELETE /uploads/<name>` | removes `www/uploads/<name>`: 204, missing 404, a folder 403 |
 | `error_page` 403–500 | `www/errors/*.html` |
 
 `location /kapouet` uses `root /tmp/www` on purpose (subject example). That directory

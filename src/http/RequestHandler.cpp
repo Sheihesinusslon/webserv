@@ -1,9 +1,12 @@
 #include "http/RequestHandler.hpp"
 #include "http/Cgi.hpp"
+#include "http/Delete.hpp"
 #include "http/ErrorPage.hpp"
 #include "http/FileUtils.hpp"
 #include "http/HttpResponse.hpp"
 #include "http/HttpUtils.hpp"
+#include "http/StaticFile.hpp"
+#include "http/Upload.hpp"
 #include "http/Uri.hpp"
 #include "webserv.hpp"
 
@@ -114,17 +117,21 @@ static HandlerResult	startCgi(const HttpRequest &request, const Client &client,
 	return (result);
 }
 
-// Placeholder answer for a worker that does not exist yet.
-static HandlerResult	stub(const HttpRequest &request)
+static HandlerResult	upload(const HttpRequest &request, const Route &route)
 {
-	HttpResponse	response(200);
+	HttpResponse	response = storeUpload(request, route);
 
-	response.setBody("Hello, world!\n", "text/plain");
 	return (finish(response, request, closeAfter(request)));
 }
 
-// Step 5: hand the request to the worker for its method. Until a worker
-// exists, it answers 200 so the loop tests stay real.
+static HandlerResult	removeFile(const HttpRequest &request, const Route &route)
+{
+	HttpResponse	response = deleteFile(route);	// Delete.hpp
+
+	return (finish(response, request, closeAfter(request)));
+}
+
+// Step 5: hand the request to the worker for its method.
 static HandlerResult	dispatch(const HttpRequest &request, const Client &client,
 							const Route &route)
 {
@@ -133,10 +140,13 @@ static HandlerResult	dispatch(const HttpRequest &request, const Client &client,
 	if (findCgiTarget(*route.location, route.path, route.query, target))
 		return (startCgi(request, client, route, target));
 	if (request.method() == METHOD_GET)
-		return (stub(request));				// static files
+	{
+		HttpResponse	response = serveStatic(route);	// StaticFile.hpp
+		return (finish(response, request, closeAfter(request)));
+	}
 	if (request.method() == METHOD_POST)
-		return (stub(request));				// uploads
-	return (stub(request));					// DELETE
+		return (upload(request, route));
+	return (removeFile(request, route));	// DELETE, the only method left
 }
 
 HandlerResult::HandlerResult() : kind(Respond), close(true)

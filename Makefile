@@ -29,6 +29,7 @@ SRC_NET = \
 
 SRC_HTTP = \
 	http/Cgi.cpp \
+	http/Delete.cpp \
 	http/ErrorPage.cpp \
 	http/FileUtils.cpp \
 	http/HttpRequest.cpp \
@@ -36,6 +37,8 @@ SRC_HTTP = \
 	http/HttpStatus.cpp \
 	http/HttpUtils.cpp \
 	http/RequestHandler.cpp \
+	http/StaticFile.cpp \
+	http/Upload.cpp \
 	http/Uri.cpp
 
 SRC = \

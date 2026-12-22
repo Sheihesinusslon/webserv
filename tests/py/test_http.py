@@ -1,8 +1,25 @@
+import os
+import shutil
 import threading
 
 from common import Client, ServerCase, build, chunked, exchange, fetch, wait_for
 
 PORT = 8950
+STORE = "/tmp/webserv_http_store"	# upload_store in http.conf
+
+
+def setUpModule():
+	shutil.rmtree(STORE, ignore_errors=True)
+	os.mkdir(STORE)
+
+
+def tearDownModule():
+	shutil.rmtree(STORE, ignore_errors=True)
+
+
+def stored(name):
+	with open(os.path.join(STORE, name), "rb") as f:
+		return f.read()
 
 BAD_REQUESTS = [
 	("unknown method", b"FOO / HTTP/1.1\r\nHost: x\r\n\r\n", 501),
@@ -89,10 +106,12 @@ class Routing(ServerCase):
 		self.assertAnswer(fetch(PORT, host="nobody.test"), 200)
 
 	def test_body_limit_comes_from_the_location(self):
-		self.assertAnswer(fetch(PORT, "POST", "/upload", body=b"a" * 1000), 200)
-		self.assertAnswer(fetch(PORT, "POST", "/upload", body=b"a" * 1001), 413)
-		self.assertAnswer(fetch(PORT, "POST", body=b"a" * 100), 200)
-		self.assertAnswer(fetch(PORT, "POST", body=b"a" * 101), 413)
+		self.assertAnswer(fetch(PORT, "POST", "/upload/limit.txt", body=b"a" * 1000), 201)
+		self.assertAnswer(fetch(PORT, "POST", "/upload/limit.txt", body=b"a" * 1001), 413)
+		self.assertAnswer(fetch(PORT, "POST", "/root.txt", body=b"a" * 100), 201)
+		self.assertAnswer(fetch(PORT, "POST", "/root.txt", body=b"a" * 101), 413)
+		self.assertEqual(stored("limit.txt"), b"a" * 1000)
+		self.assertEqual(stored("root.txt"), b"a" * 100)
 
 	def test_413_comes_before_the_body_is_sent(self):
 		with Client(PORT) as client:
@@ -119,16 +138,18 @@ class Connections(ServerCase):
 
 	def test_request_sent_one_byte_at_a_time(self):
 		with Client(PORT) as client:
-			for byte in build("POST", body=b"hello"):
+			for byte in build("POST", "/upload/bytes.txt", body=b"hello"):
 				client.send(bytes([byte]))
-			self.assertAnswer(client.read_response(), 200)
+			self.assertAnswer(client.read_response(), 201)
+		self.assertEqual(stored("bytes.txt"), b"hello")
 
 	def test_bare_lf_line_endings_as_nc_sends_them(self):
 		with Client(PORT) as client:
 			client.send(b"GET / HTTP/1.1\nHost: x\n\n")
 			self.assertAnswer(client.read_response(), 200)
-			client.send(b"POST / HTTP/1.1\nHost: x\nContent-Length: 2\n\nhi")
-			self.assertAnswer(client.read_response(), 200)
+			client.send(b"POST /upload/lf.txt HTTP/1.1\nHost: x\nContent-Length: 2\n\nhi")
+			self.assertAnswer(client.read_response(), 201)
+		self.assertEqual(stored("lf.txt"), b"hi")
 
 	def test_head_gets_405_without_a_body(self):
 		with Client(PORT) as client:

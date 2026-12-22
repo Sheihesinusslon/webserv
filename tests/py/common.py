@@ -12,9 +12,11 @@ BIN = "./webserv"
 TIMEOUT = 5
 
 REASONS = {
-	200: "OK", 301: "Moved Permanently", 302: "Found",
+	200: "OK", 201: "Created", 204: "No Content",
+	301: "Moved Permanently", 302: "Found",
 	400: "Bad Request", 403: "Forbidden", 404: "Not Found",
-	405: "Method Not Allowed", 413: "Content Too Large", 414: "URI Too Long",
+	405: "Method Not Allowed", 409: "Conflict",
+	413: "Content Too Large", 414: "URI Too Long",
 	431: "Request Header Fields Too Large", 500: "Internal Server Error",
 	501: "Not Implemented", 502: "Bad Gateway",
 	505: "HTTP Version Not Supported",
@@ -153,6 +155,18 @@ def build(method="GET", target="/", host="x", headers=(), body=b"",
 	return ("\r\n".join(lines) + "\r\n\r\n").encode() + body
 
 
+def multipart(files, boundary="webservBoundary7MA4YWxk"):
+	"""A multipart/form-data body, as a browser form or curl -F sends it.
+	files: (field, filename, content) tuples. Returns (headers, body)."""
+	body = b""
+	for field, filename, content in files:
+		body += (b"--%s\r\nContent-Disposition: form-data; name=\"%s\"; "
+			b"filename=\"%s\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+			% (boundary.encode(), field.encode(), filename.encode())) + content + b"\r\n"
+	body += b"--%s--\r\n" % boundary.encode()
+	return ["Content-Type: multipart/form-data; boundary=" + boundary], body
+
+
 def chunked(data, size=5):
 	parts = [data[i:i + size] for i in range(0, len(data), size)]
 	return b"".join(b"%x\r\n%s\r\n" % (len(p), p) for p in parts) + b"0\r\n\r\n"
@@ -260,4 +274,8 @@ class ServerCase(unittest.TestCase):
 		self.assertEqual(response.reason, REASONS[status])
 		self.assertIsNotNone(response.header("date"))
 		self.assertIsNotNone(response.header("server"))
-		self.assertEqual(int(response.header("content-length")), len(response.body))
+		if status == 204:		# RFC 9110: no body, so no Content-Length either
+			self.assertIsNone(response.header("content-length"))
+			self.assertEqual(response.body, b"")
+		else:
+			self.assertEqual(int(response.header("content-length")), len(response.body))

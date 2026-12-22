@@ -1,8 +1,8 @@
 import os
 import unittest
 
-from common import (Client, Server, ServerCase, fetch, listening, wait_for,
-	webserv)
+from common import (Client, Server, ServerCase, fetch, listening, multipart,
+	wait_for, webserv)
 
 PHP = os.access("/usr/bin/php-cgi", os.X_OK)
 
@@ -66,6 +66,42 @@ class DefaultConf(ServerCase):
 		response = fetch(8081, "DELETE")
 		self.assertAnswer(response, 405)
 		self.assertIn(b"webserv custom error page", response.body)
+
+	def test_get_serves_the_site(self):
+		response = fetch(8081)
+		self.assertAnswer(response, 200)
+		self.assertEqual(response.header("content-type"), "text/html")
+		with open("www/site/index.html", "rb") as page:
+			self.assertEqual(response.body, page.read())
+		response = fetch(8081, target="/style.css")
+		self.assertAnswer(response, 200)
+		self.assertEqual(response.header("content-type"), "text/css")
+
+	def test_get_folder_without_slash_redirects(self):
+		response = fetch(8081, target="/gallery")
+		self.assertAnswer(response, 301)
+		self.assertEqual(response.header("location"), "/gallery/")
+
+	def test_get_missing_file_is_404_with_custom_page(self):
+		response = fetch(8081, target="/missing")
+		self.assertAnswer(response, 404)
+		with open("www/errors/404.html", "rb") as page:
+			self.assertEqual(response.body, page.read())
+
+	def test_upload_get_delete_round_trip(self):
+		data = os.urandom(5000)
+		headers, body = multipart([("file", "py-roundtrip.bin", data)])
+		created = fetch(8081, "POST", "/uploads", headers=headers, body=body)
+		self.assertAnswer(created, 201)
+		url = created.header("location")		# a suffix if the name is taken
+		self.assertTrue(url.startswith("/uploads/py-roundtrip"), url)
+		try:
+			served = fetch(8081, target=url)
+			self.assertAnswer(served, 200)
+			self.assertEqual(served.body, data)
+		finally:
+			self.assertAnswer(fetch(8081, "DELETE", url), 204)
+		self.assertAnswer(fetch(8081, target=url), 404)
 
 	def test_upload_over_10_mb_is_413(self):
 		with Client(8081) as client:

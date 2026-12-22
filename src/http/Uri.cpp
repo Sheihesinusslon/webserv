@@ -76,3 +76,32 @@ bool	normalizeTarget(const std::string &target, std::string &path,
 		return (false);
 	return (resolveDots(decoded, path));
 }
+
+// RFC 3986 pchar, plus "/": unreserved, sub-delims, ":" and "@"
+static bool	keepAsIs(unsigned char c)
+{
+	if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+		return (true);
+	return (std::string("-._~!$&'()*+,;=:@/").find(c) != std::string::npos);
+}
+
+std::string	encodePath(const std::string &path)
+{
+	static const char	hex[] = "0123456789ABCDEF";
+	std::string			out;
+
+	for (size_t i = 0; i < path.size(); i++)
+	{
+		unsigned char	c = static_cast<unsigned char>(path[i]);
+
+		if (keepAsIs(c))
+			out += path[i];
+		else
+		{
+			out += '%';
+			out += hex[c >> 4];
+			out += hex[c & 0x0f];
+		}
+	}
+	return (out);
+}

@@ -294,12 +294,6 @@ for one quiet poll timeout (1 s), then `accept()` is tried again. Clients alread
 connected are served normally meanwhile. (`errno` is read after `accept()`, which the
 subject allows; never after `recv` / `send`.)
 
----
-
-## Still to do
-
-The handler behind the loop still answers GET, POST and DELETE with placeholders; the
-loop does not change when the real handlers arrive.
 
 ---
 

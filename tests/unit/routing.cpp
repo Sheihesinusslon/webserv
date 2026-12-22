@@ -90,13 +90,14 @@ static void	testCleaning(const RequestHandler &handler)
 	std::cout << "-- the path is cleaned before matching" << std::endl;
 	check("bad escape: 400", hasStatus(ask(handler, "GET /files/a%G1"), "400 "));
 	check("escaped line break: 400", hasStatus(ask(handler, "GET /files/a%0Ab"), "400 "));
+	// route.conf's /uploads has no upload_store: the POST handler's 403, not a 405
 	check("/files/../uploads goes to /uploads (POST allowed there)",
-		hasStatus(ask(handler, "POST /files/../uploads/a"), "200 "));
+		hasStatus(ask(handler, "POST /files/../uploads/a"), "403 "));
 	check("/uploads/../files goes to /files (POST refused there)",
 		hasStatus(ask(handler, "POST /uploads/../files/a"), "405 "));
 	check("dots hidden as %2e%2e are seen",
 		hasStatus(ask(handler, "POST /uploads/%2e%2e/files/a"), "405 "));
-	check("percent-decoded path matches", hasStatus(ask(handler, "GET /%66iles/a"), "200 "));
+	check("percent-decoded path matches", hasStatus(ask(handler, "GET /%66iles/page.txt"), "200 "));
 }
 
 static void	testLocations(const RequestHandler &handler)
@@ -118,8 +119,9 @@ static void	testMethods(const RequestHandler &handler)
 	HandlerResult	result;
 
 	std::cout << "-- methods" << std::endl;
-	check("listed method passes", hasStatus(ask(handler, "DELETE /files/a"), "200 "));
-	check("no allow_methods: GET passes", hasStatus(ask(handler, "GET /open/a"), "200 "));
+	check("listed method passes (no such file: 404 from DELETE, not 405)",
+		hasStatus(ask(handler, "DELETE /files/a"), "404 "));
+	check("no allow_methods: GET passes", hasStatus(ask(handler, "GET /open/page.txt"), "200 "));
 	result = ask(handler, "DELETE /open/a");
 	check("no allow_methods: DELETE refused", hasStatus(result, "405 "));
 	check("and Allow says GET", contains(result.response, "\r\nAllow: GET\r\n"));
@@ -137,17 +139,17 @@ static void	testDispatch(const RequestHandler &handler)
 	check("CGI extension reaches its handler: no such script, 404",
 		hasStatus(ask(handler, "GET /cgi-bin/run.py?x=1"), "404 "));
 	check("other files in /cgi-bin too",
-		hasStatus(ask(handler, "GET /cgi-bin/readme.txt"), "200 "));
-	check("no root: no 403, the handler decides",
-		hasStatus(send(handler, "GET /x HTTP/1.1\r\nHost: a\r\n\r\n", 8911), "200 "));
+		hasStatus(ask(handler, "GET /cgi-bin/page.txt"), "200 "));
+	check("no root: no 403 from routing, GET answers 404",
+		hasStatus(send(handler, "GET /x HTTP/1.1\r\nHost: a\r\n\r\n", 8911), "404 "));
 }
 
 static void	testBodyLimit(const RequestHandler &handler)
 {
 	std::cout << "-- body limit follows the cleaned path" << std::endl;
-	check("/uploads accepts 3000 bytes",
+	check("/uploads accepts 3000 bytes (403 from POST: no upload_store, not 413)",
 		hasStatus(send(handler, "POST /uploads/a HTTP/1.1\r\nHost: route.test\r\n"
-			"Content-Length: 3000\r\n\r\n" + std::string(3000, 'x')), "200 "));
+			"Content-Length: 3000\r\n\r\n" + std::string(3000, 'x')), "403 "));
 	check("/uploads/../files gets the /files limit (100)",
 		hasStatus(send(handler, "DELETE /uploads/../files/a HTTP/1.1\r\n"
 			"Host: route.test\r\nContent-Length: 3000\r\n\r\n"), "413 "));
