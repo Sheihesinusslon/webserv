@@ -661,7 +661,8 @@ static void	testLargeUpload(const Config &config)
 	checkCount("whole body taken", sent, size);
 	for (int i = 0; i < 2000 && loop.connectionCount() > 0; i++)
 		loop.runOnce(10);		// what is still in the socket buffers
-	check("answered 200", hasStatus(readAll(client), "200"));
+	// loop.conf's /upload has no upload_store: refused, but only once all was read
+	check("answered 403", hasStatus(readAll(client), "403"));
 	checkCount("then closed", loop.connectionCount(), 0);
 	close(client);
 }

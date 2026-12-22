@@ -9,7 +9,7 @@ the contracts between modules, and how each subject requirement maps to an owner
 |---|---|
 | A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath; paths on disk checked at load, as warnings |
 | B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion, CGI scripts run through the same `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
-| C - http & handlers | **in progress** - request parser, response builder and error pages, routing, CGI and GET on files done: every request is routed and refused, sent to a CGI script, or dispatched; GET serves files (autoindex listing to come), the POST and DELETE handlers are stubs answering 200 |
+| C - http & handlers | **in progress** - request parser, response builder and error pages, routing, CGI and GET on files done: every request is routed and refused, sent to a CGI script, or dispatched; GET serves files (autoindex listing to come), POST stores uploads (section 4, *Uploads*); the DELETE handler is a stub answering 200 |
 | CGI | **done**, with the bonus *multiple CGI* - C describes the script as a `CgiJob`, B runs it (section 4); Python and PHP side by side, checked with `www/cgi-bin`, `tests/cgi_tester` and chunked bodies |
 | `www/` content | **done** - a demo tree for `config/default.conf`, see [www/README.md](../www/README.md) |
 | Python test suite | not started |
@@ -425,6 +425,34 @@ Where `php-cgi` is not installed, `webserv -t` warns about the interpreter, and 
 `.php` request gets 502: the child cannot `execve` and writes nothing. The demo scripts
 `www/cgi-bin/hello.py` and `hello.php` show a form that posts to itself, so both run
 from a browser, GET and POST.
+
+### Uploads (POST)
+
+Every POST that is not CGI goes to `storeUpload()` (`include/http/Upload.hpp`). The
+location needs `upload_store` (403 without it) and that directory must be writable (500
+otherwise; `webserv -t` already warns at load).
+
+| body | stored as |
+|---|---|
+| `multipart/form-data` | one file per part with a `filename`; plain fields are ignored; no file at all: 400 |
+| anything else | one file named by the URL: `POST /uploads/a.txt` -> `a.txt`, `POST /uploads` -> `upload-<unix time>` |
+
+- **Names stay in the store.** A multipart `filename` keeps only its last segment
+  (`../../a.txt`, `C:\x\a.txt` -> `a.txt`). A hidden name (leading `.`, so `..` too), a
+  control byte or more than 255 bytes: 400. A folder in the URL (`/uploads/sub/a.txt`):
+  403, the store is flat.
+- **Nothing is overwritten.** Files are opened with `O_CREAT | O_EXCL`; a taken name
+  becomes `a-1.txt`, `a-2.txt`, ... (409 after 1000).
+- **All or nothing.** The whole body is checked before the first write (bad multipart:
+  400). If a write fails, the files already written by that request are removed: 500.
+- **201 Created**, a `text/plain` list of what was stored, and `Location` for the first
+  file when a GET can reach it: when the location's `root` is the upload store, as in
+  `config/default.conf`.
+- `client_max_body_size` is enforced before, by the parser (413 at `HeadersDone`). The
+  body arrives de-chunked; disk files need no `poll()` (subject).
+
+**Tests:** `tests/unit/upload.cpp` (`tests/configs/valid/upload.conf`), and the POST
+section of `tests/run_tests.sh`: `curl -F`, `--data-binary`, chunked, 413.
 
 ---
 
