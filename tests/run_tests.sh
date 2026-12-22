@@ -342,9 +342,13 @@ server {
 	listen 8941;
 	location /uploads {
 		root $UP_TMP/store;
-		allow_methods POST;
+		allow_methods GET POST DELETE;
 		upload_store $UP_TMP/store;
 		client_max_body_size 300000;
+	}
+	location /readonly {
+		root $UP_TMP/store;
+		allow_methods GET;
 	}
 }
 EOF
@@ -367,6 +371,14 @@ cgi_expect "path in filename dropped"    "Location: /uploads/evil.txt" -F "f=@$U
 head -c 300001 /dev/zero > "$UP_TMP/big"
 cgi_expect "over client_max_body_size: 413" "HTTP/1.1 413"          --data-binary @"$UP_TMP/big" "$UP/big"
 if [ ! -e "$UP_TMP/store/big" ]; then ok "nothing stored on 413"; else ko "nothing stored on 413"; fi
+echo "-- DELETE: remove what was uploaded"
+cgi_expect "curl -X DELETE: 204"         "HTTP/1.1 204"             -X DELETE "$UP/photo.bin"
+if [ ! -e "$UP_TMP/store/photo.bin" ]; then ok "uploaded file removed"; else ko "uploaded file removed"; fi
+cgi_expect "GET after DELETE: 404"       "HTTP/1.1 404"             "$UP/photo.bin"
+cgi_expect "DELETE again: 404"           "HTTP/1.1 404"             -X DELETE "$UP/photo.bin"
+cgi_expect "DELETE the store folder: 403" "HTTP/1.1 403"            -X DELETE "$UP/"
+cgi_expect "DELETE not allowed: 405"     "Allow: GET"               -X DELETE "http://127.0.0.1:8941/readonly/raw.bin"
+if [ -e "$UP_TMP/store/raw.bin" ]; then ok "file kept on 405"; else ko "file kept on 405"; fi
 if kill -0 $SOCK_PID 2>/dev/null; then ok "server keeps running"; else ko "server keeps running"; fi
 kill -INT $SOCK_PID 2>/dev/null
 wait $SOCK_PID 2>/dev/null
@@ -382,7 +394,7 @@ UNIT_SRC="src/config/Config.cpp src/config/ConfigParser.cpp \
 	src/http/Cgi.cpp src/http/HttpRequest.cpp src/http/RequestHandler.cpp \
 	src/http/FileUtils.cpp src/http/HttpStatus.cpp src/http/HttpUtils.cpp \
 	src/http/HttpResponse.cpp src/http/ErrorPage.cpp src/http/Uri.cpp \
-	src/http/StaticFile.cpp src/http/Upload.cpp"
+	src/http/StaticFile.cpp src/http/Upload.cpp src/http/Delete.cpp"
 UNIT_CXXFLAGS="${UNIT_CXXFLAGS:--Wall -Wextra -Werror -std=c++98}"
 for UNIT_TEST in tests/unit/*.cpp; do
 	UNIT_BIN="$(mktemp -u /tmp/webserv_unit.XXXXXX)"
