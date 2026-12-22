@@ -270,9 +270,10 @@ in the kernel (back-pressure); a running CGI counts the same way.
 
 #### A request that never finishes
 
-If a request is not complete within 30 s (`REQUEST_TIMEOUT_SEC`), B calls `timeout()`
-and sends what it returns: a **408**, then the connection closes. This also catches a
-client that sends one byte at a time.
+If the headers are not complete within 30 s (`REQUEST_TIMEOUT_SEC`), or the body stops
+arriving for 30 s, B calls `timeout()` and sends what it returns: a **408**, then the
+connection closes. This also catches a client that sends header bytes one at a time; a
+large body that keeps moving is never cut off (NET_MODULE.md, *Two clocks*).
 
 Note for C: the request may be only half received, possibly without headers, so
 `timeout()` cannot count on `Host` to choose an error page.
@@ -313,7 +314,8 @@ enum CgiOutcome { CgiExited, CgiCrashed, CgiTimedOut, CgiNotStarted };
   B  EOF            close output, waitpid(WNOHANG)         -> finishCgi(.., output, CgiExited)
                     already dead from a signal B did not send -> finishCgi(.., output, CgiCrashed) 502
                     still running: answer now, reap it later (killed at CGI_TIMEOUT_SEC)
-  B  timeout        CGI_TIMEOUT_SEC: kill + waitpid        -> finishCgi(.., output, CgiTimedOut) 504
+  B  timeout        no byte in or out for CGI_TIMEOUT_SEC: kill + waitpid
+                                                           -> finishCgi(.., output, CgiTimedOut) 504
   B  client gone    kill + waitpid, close both fds         -> finishCgi is not called
                     (seen when poll() reports an error or hang-up on the socket;
                     a client that only sends FIN is noticed when the answer is sent)

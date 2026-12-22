@@ -40,7 +40,7 @@ CgiProcess::CgiProcess(unsigned long id)
 	  _output(-1),
 	  _written(0),
 	  _out(""),
-	  _start(0)
+	  _lastProgress(0)
 {
 }
 
@@ -92,7 +92,7 @@ bool	CgiProcess::start(const CgiJob &job, const std::vector<int> &inherited)
 	::close(stdoutPipe[1]);
 	_input = stdinPipe[1];
 	_output = stdoutPipe[0];
-	_start = std::time(NULL);
+	_lastProgress = std::time(NULL);
 	return (true);
 }
 
@@ -154,6 +154,7 @@ void	CgiProcess::writeSome(const std::string &body)
 			return ;
 		}
 		_written += static_cast<std::size_t>(written);
+		_lastProgress = std::time(NULL);
 	}
 	if (_written >= body.size())
 		closeInput();
@@ -179,6 +180,7 @@ bool	CgiProcess::readSome()
 		return (false);
 	}
 	_out.append(chunk, static_cast<std::size_t>(received));
+	_lastProgress = std::time(NULL);
 	return (true);
 }
 
@@ -212,7 +214,7 @@ CgiProcess::State	CgiProcess::reap()
 	return (_state);
 }
 
-bool	CgiProcess::runningLongerThan(int seconds) const
+bool	CgiProcess::stalledLongerThan(int seconds) const
 {
-	return (_pid > 0 && std::time(NULL) - _start > seconds);
+	return (_pid > 0 && std::time(NULL) - _lastProgress > seconds);
 }

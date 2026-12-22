@@ -72,8 +72,9 @@ autoindex ones there when it lands: that is the config the evaluator will start.
 
 ## Not covered here
 
-- **408**: the request deadline is 30 s in the binary; `tests/unit/loop.cpp` checks it
-  with shortened clocks.
+- **408 and 504**: the clocks are 30 s in the binary; `tests/unit/loop.cpp` checks them
+  with shortened clocks (header deadline, a moving and a stalled body, a script that
+  keeps writing).
 - **Siege** and long stress runs: #22.
 - **The 42 tester** (`tests/tester`): run on its own, see below.
 
