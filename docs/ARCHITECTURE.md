@@ -9,7 +9,7 @@ the contracts between modules, and how each subject requirement maps to an owner
 |---|---|
 | A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath; paths on disk checked at load, as warnings |
 | B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion, CGI scripts run through the same `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
-| C - http & handlers | **in progress** - request parser, response builder and error pages, routing, CGI and GET on files done: every request is routed and refused, sent to a CGI script, or dispatched; GET serves files (autoindex listing to come), POST stores uploads (section 4, *Uploads*); the DELETE handler is a stub answering 200 |
+| C - http & handlers | **in progress** - request parser, response builder and error pages, routing, CGI and GET on files done: every request is routed and refused, sent to a CGI script, or dispatched; GET serves files (autoindex listing to come), POST stores uploads (section 4, *Uploads*), DELETE removes files (section 6) |
 | CGI | **done**, with the bonus *multiple CGI* - C describes the script as a `CgiJob`, B runs it (section 4); Python and PHP side by side, checked with `www/cgi-bin`, `tests/cgi_tester` and chunked bodies |
 | `www/` content | **done** - a demo tree for `config/default.conf`, see [www/README.md](../www/README.md) |
 | Python test suite | not started |
@@ -534,11 +534,11 @@ Decisions checked by `tests/unit/routing.cpp`:
   bytes (`%00`-`%1F`, `%7F`).
 - **A location without `allow_methods` accepts GET only.** Forgetting the line makes a
   location read-only, never writable. nginx allows every method there, but has no
-  DELETE handler; this server will.
+  DELETE handler; this server has one.
 - **HEAD is allowed only where it is listed.** `allow_methods` does not accept `HEAD`
   today, so HEAD always gets 405, as the 42 tester expects for `/`.
 - **A location without `root` is not refused with 403.** `route.file` is then empty and
-  the method handler decides (GET: 404; POST uses `upload_store`). The 403 check runs
+  the method handler decides (GET and DELETE: 404; POST uses `upload_store`). The 403 check runs
   whenever a root is set.
 - **`bodyLimit()` uses the same cleaned path**, so `/upload/../x` cannot borrow
   `/upload`'s larger limit.
@@ -555,7 +555,7 @@ Checked by `tests/unit/static_file.cpp`; the status codes are nginx's.
 | a regular file | 200, `Content-Type` from the extension (`mimeType()`), unknown: `application/octet-stream` |
 | a folder, URL without `/` at the end | 301, `Location:` the same URL with `/` (encoded, query kept) |
 | a folder, URL with `/` | its `index` file, 200 |
-| no index file | the listing if `autoindex on` (#12), otherwise 403 |
+| no index file | the listing if `autoindex on` (to come), otherwise 403 |
 | index there but not readable | 403 |
 | a file with `/` at the end (`/style.css/`) | 404 |
 | missing / not readable / location without `root` | 404 / 403 / 404 |
@@ -564,6 +564,31 @@ Checked by `tests/unit/static_file.cpp`; the status codes are nginx's.
 The 301 matters for relative links: on `/gallery` a link to `one.txt` resolves to
 `/one.txt`, on `/gallery/` to `/gallery/one.txt`. The whole file is read into memory
 (`readFile()`), which suits the sizes this server serves.
+
+### DELETE on files
+
+`deleteFile()` (`Delete.hpp`) answers a DELETE that is not CGI, from `route.file`.
+Checked by `tests/unit/delete.cpp` and the DELETE section of `tests/run_tests.sh`.
+
+| Request | Answer |
+|---|---|
+| a regular file | removed, 204, no body |
+| missing, or a path through a file (`/a.txt/x`) | 404 |
+| a folder, with or without `/` at the end | 403, nothing removed |
+| a file with `/` at the end (`/a.txt/`) | 404, as for GET |
+| the folder holding the file is not writable | 403 |
+| location without `root` | 404 |
+| the removal fails anyway | 500 |
+
+- **The folder decides, not the file.** Removing a name changes the folder that holds
+  it, so the check is `access(folder, W_OK | X_OK)`; an unreadable file in a writable
+  folder is removed, as `rm` and nginx do.
+- **Any file under the location's `root`**, not only uploads: `allow_methods` is the
+  authorisation, and `resolvePath()` keeps the file inside the root.
+- **Folders are never removed.** nginx's dav module would delete one sent with a `/`;
+  this server answers 403, so a folder can never be emptied by mistake.
+- **`std::remove()`**, from `<cstdio>`: `unlink` is not in the subject's list, and
+  nothing on it removes a file. `std::remove` is C++98, like `std::time` for timeouts.
 
 ### `root` semantics
 
@@ -618,6 +643,7 @@ include/
   http/     HttpRequest.hpp  RequestHandler.hpp  HttpResponse.hpp    (C)   exists
             HttpStatus.hpp  ErrorPage.hpp  HttpUtils.hpp  FileUtils.hpp
             Uri.hpp  Route.hpp
+            StaticFile.hpp  Upload.hpp  Delete.hpp  GET, POST, DELETE (C)   exists
             Cgi.hpp        CgiTarget, environment, output parsing    (C)   exists
   net/      CgiProcess.hpp running a CgiJob: pipes, fork, kill, reap (B)   exists
   bonus/    bonus-only headers
@@ -628,7 +654,8 @@ tests/
   cgi/      scripts for the CGI checks; cgi_tester, tester: the 42 binaries
   unit/     config.cpp  matching.cpp  paths.cpp  listener.cpp  loop.cpp
             connection.cpp  http_request.cpp  handler.cpp
-            http_response.cpp  uri.cpp  routing.cpp  cgi.cpp    - run by tests/run_tests.sh
+            http_response.cpp  uri.cpp  routing.cpp  cgi.cpp
+            static_file.cpp  upload.cpp  delete.cpp             - run by tests/run_tests.sh
 ```
 
 `Listener` lives in `config/`, not `net/`: A produces it, B only consumes it. Keeping it

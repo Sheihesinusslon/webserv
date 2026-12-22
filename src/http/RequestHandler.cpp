@@ -1,5 +1,6 @@
 #include "http/RequestHandler.hpp"
 #include "http/Cgi.hpp"
+#include "http/Delete.hpp"
 #include "http/ErrorPage.hpp"
 #include "http/FileUtils.hpp"
 #include "http/HttpResponse.hpp"
@@ -116,15 +117,6 @@ static HandlerResult	startCgi(const HttpRequest &request, const Client &client,
 	return (result);
 }
 
-// Placeholder answer for a worker that does not exist yet.
-static HandlerResult	stub(const HttpRequest &request)
-{
-	HttpResponse	response(200);
-
-	response.setBody("Hello, world!\n", "text/plain");
-	return (finish(response, request, closeAfter(request)));
-}
-
 static HandlerResult	upload(const HttpRequest &request, const Route &route)
 {
 	HttpResponse	response = storeUpload(request, route);
@@ -132,8 +124,14 @@ static HandlerResult	upload(const HttpRequest &request, const Route &route)
 	return (finish(response, request, closeAfter(request)));
 }
 
-// Step 5: hand the request to the worker for its method. DELETE has no
-// worker yet: it answers 200 so the loop tests stay real.
+static HandlerResult	removeFile(const HttpRequest &request, const Route &route)
+{
+	HttpResponse	response = deleteFile(route);	// Delete.hpp
+
+	return (finish(response, request, closeAfter(request)));
+}
+
+// Step 5: hand the request to the worker for its method.
 static HandlerResult	dispatch(const HttpRequest &request, const Client &client,
 							const Route &route)
 {
@@ -148,7 +146,7 @@ static HandlerResult	dispatch(const HttpRequest &request, const Client &client,
 	}
 	if (request.method() == METHOD_POST)
 		return (upload(request, route));
-	return (stub(request));					// DELETE
+	return (removeFile(request, route));	// DELETE, the only method left
 }
 
 HandlerResult::HandlerResult() : kind(Respond), close(true)

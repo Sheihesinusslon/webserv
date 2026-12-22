@@ -119,7 +119,8 @@ static void	testMethods(const RequestHandler &handler)
 	HandlerResult	result;
 
 	std::cout << "-- methods" << std::endl;
-	check("listed method passes", hasStatus(ask(handler, "DELETE /files/a"), "200 "));
+	check("listed method passes (no such file: 404 from DELETE, not 405)",
+		hasStatus(ask(handler, "DELETE /files/a"), "404 "));
 	check("no allow_methods: GET passes", hasStatus(ask(handler, "GET /open/page.txt"), "200 "));
 	result = ask(handler, "DELETE /open/a");
 	check("no allow_methods: DELETE refused", hasStatus(result, "405 "));
