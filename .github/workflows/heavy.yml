@@ -1,0 +1,74 @@
+name: Heavy - 42 tester, siege, valgrind
+
+# Manual only: Actions tab -> "Heavy - 42 tester, siege, valgrind" -> Run workflow,
+# on any branch. Slow checks that do not belong on every PR; nothing waits on them.
+on:
+  workflow_dispatch:
+
+env:
+  # normal build: under the sanitizers 100 MB bodies are very slow
+  WARN_FLAGS: "-Wall -Wextra -Werror -std=c++98 -g"
+
+jobs:
+  tester:
+    name: 42 tester
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build
+        run: make CXXFLAGS="$WARN_FLAGS" -j4
+
+      - name: Run the 42 tester (tests/run_tester.py)
+        run: python3 tests/run_tester.py
+
+  siege:
+    name: Siege (short set)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install siege
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y siege
+
+      - name: Build
+        run: make CXXFLAGS="$WARN_FLAGS" -j4
+
+      # five short runs on config/default.conf: availability, fds, children, memory
+      - name: Siege
+        run: python3 .github/scripts/stress.py siege
+
+  valgrind:
+    name: Valgrind under load
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VALGRIND_LOG: /tmp/valgrind.log
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install valgrind and siege
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y valgrind siege
+
+      - name: Build
+        run: make CXXFLAGS="$WARN_FLAGS" -j4
+
+      # memcheck + --track-fds, siege and raw-socket load, then SIGINT
+      - name: Valgrind
+        run: python3 .github/scripts/stress.py valgrind
+
+      - name: Keep the valgrind log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: valgrind-log
+          path: /tmp/valgrind.log

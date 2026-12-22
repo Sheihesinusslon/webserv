@@ -95,3 +95,20 @@ under the sanitizers that is very slow.
 Two answers follow the tester rather than nginx (ARCHITECTURE.md sections 4 and 6): a
 folder without an index file is 404, not 403, and a `.bla` URL with no file behind it
 still runs `cgi_tester`.
+
+---
+
+## Heavy checks in CI (manual)
+
+`.github/workflows/heavy.yml` runs only from the Actions tab (*Run workflow*, any
+branch); no PR waits on it. Three jobs side by side, a normal build each:
+
+| job | what | about |
+|---|---|---|
+| 42 tester | `tests/run_tester.py` | 7 min |
+| siege | `.github/scripts/stress.py siege`: 25 clients (the evaluation sheet), 255 clients, keep-alive, CGI, a URL mix with uploads and a refused 2 MB body; availability >= 99.5 %, fds back, no child left, memory flat | 2 min |
+| valgrind | `.github/scripts/stress.py valgrind`: memcheck with `--track-fds` under siege and raw-socket load, then SIGINT: exit 0, 0 errors, 0 bytes in use, no fd left open; the log is kept as an artifact on failure | 1 min |
+
+The stress script runs locally too, with siege / valgrind installed:
+`python3 .github/scripts/stress.py siege` (`SIEGE` / `VALGRIND` override the paths). It
+removes the files its uploads add to `www/uploads`.
