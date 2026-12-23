@@ -7,9 +7,7 @@ python3 tests/run_tests.py -k test_http     # one module, class or test (substri
 python3 tests/run_tests.py -f               # stop at the first failure
 ```
 
-Python 3 and its standard library only (`unittest`, `socket`, `subprocess`): nothing to
-install. Linux only (`/proc`, `ss`). The runner exits 1 if anything fails, which is
-what CI checks. The whole suite takes about 30 s; most of it is the C++ unit tests.
+Python 3 and its standard library only (`unittest`, `socket`, `subprocess`). Linux only (`/proc`, `ss`). The runner exits 1 if anything fails, for CI checks.
 
 ---
 
@@ -20,11 +18,9 @@ what CI checks. The whole suite takes about 30 s; most of it is the C++ unit tes
 | C++ unit tests | one module, no binary: parser, routing, config, the loop with a stand-in handler | `tests/unit/*.cpp` |
 | Python suite | the real `./webserv` on a real config, through real sockets | `tests/py/*.py` |
 
-The Python suite does not repeat what the unit tests already prove. It checks what
-only the whole binary can show: the right status line and page reach the client, the
+The Python suite checks the whole binary: the right status line and page reach the client, the
 connection closes when it should, and the server is still alive afterwards.
 
-`curl` was dropped on purpose: it cleans up requests, so it cannot send a broken one.
 The suite writes raw bytes (`common.build`, `common.chunked`) and reads the answer
 itself (`common.Client`).
 
@@ -75,7 +71,7 @@ autoindex ones there when it lands: that is the config the evaluator will start.
 - **408 and 504**: the clocks are 30 s in the binary; `tests/unit/loop.cpp` checks them
   with shortened clocks (header deadline, a moving and a stalled body, a script that
   keeps writing).
-- **Siege** and long stress runs: #22.
+- **Siege**, valgrind and long stress runs: the manual *Heavy* workflow, see below.
 - **The 42 tester** (`tests/tester`): run on its own, see below.
 
 ---
@@ -83,7 +79,7 @@ autoindex ones there when it lands: that is the config the evaluator will start.
 ## The 42 tester
 
 ```sh
-make && python3 tests/run_tester.py     # about 5 minutes; exit 0 when the tester passes
+make && python3 tests/run_tester.py     # about 6 minutes; exit 0 when the tester passes
 ```
 
 `run_tester.py` starts `./webserv` on `tests/configs/tester.conf`, adds the
