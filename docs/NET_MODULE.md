@@ -258,7 +258,7 @@ fails there, the new fd is closed instead of leaked. A script is owned by its
 reaps its script. In the CGI child nothing allocates: `argv` / `envp` are built before
 `fork`.
 
-Proven by `run_tests.sh`: the server runs with a 64 MB memory cap and a client sends a
+Proven by `tests/py/test_resources.py`: the server runs with a 64 MB memory cap and a client sends a
 300 MB body (`oom.conf` allows bodies that large). That client is dropped with
 `std::bad_alloc` logged; the server stays up and keeps answering others. (Skipped under
 sanitizer builds, which cannot start under a memory cap.)
@@ -331,9 +331,10 @@ every byte arrives in order, over hundreds of writes.
 The clocks are shortened in tests so they run in seconds. The checks look at the
 transport (status line, `Content-Length`, open or closed), not at the page content.
 
-`tests/run_tests.sh` runs the real binary: HTTP over `/dev/tcp`, curl reusing a
-keep-alive connection, 400 without `Host`, `SIGINT` -> 0, ports released, port
-conflict -> 1, out of memory, out of fds (`ulimit -n 16`, twenty clients: no busy loop,
-answers again afterwards), and CGI end to end with real scripts (`tests/cgi/`) and
+`tests/py/` runs the real binary (see [TESTING.md](TESTING.md)): keep-alive, broken
+requests closed with their code, pipelining, forty clients at once with the fd count
+back afterwards, `SIGINT` -> 0, ports released, port conflict -> 1, out of memory, out
+of fds (`RLIMIT_NOFILE` 16, twenty clients: no busy loop, answers again afterwards),
+and CGI end to end with real scripts (`tests/cgi/`) and
 `tests/cgi_tester`: GET, POST, chunked, 300 KB through both pipes, PHP next to Python
 when `php-cgi` is installed, no script or zombie left behind.

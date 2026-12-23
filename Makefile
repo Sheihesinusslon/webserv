@@ -100,7 +100,7 @@ fclean: clean
 re: fclean all
 
 test: all
-	@bash tests/run_tests.sh
+	@python3 tests/run_tests.py
 
 -include $(DEPS)
 -include $(DEPS_BONUS)
