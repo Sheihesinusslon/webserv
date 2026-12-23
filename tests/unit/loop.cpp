@@ -514,6 +514,47 @@ static void	testRequestDeadline(const Config &config)
 	close(client);
 }
 
+// The deadline covers the headers; a body only has to keep moving. Deadline
+// 1 s, a body byte every 0.5 s for 3 s: no 408. Then a body that stops: 408.
+static void	testBodyKeepsMoving(const Config &config)
+{
+	EventLoop	loop(config);
+	std::string	reply;
+	int			client;
+	int			i;
+
+	std::cout << "-- request deadline: a body that keeps moving is not cut off"
+		<< std::endl;
+	loop.open();
+	loop.setRequestTimeout(1);
+	client = connectTo(8800);
+	spin(loop, 2);
+	sendAll(client, "POST /upload HTTP/1.1\r\nHost: x\r\nContent-Length: 6\r\n\r\n");
+	for (i = 0; i < 6 && reply.empty(); i++)
+	{
+		usleep(500000);
+		sendAll(client, "x");
+		spin(loop, 2);
+		reply = readNow(client);
+		if (i < 5)
+			check("no answer while the body moves", reply.empty());
+	}
+	spin(loop, 4);
+	reply += readNow(client);
+	check("3 s body, 1 s deadline: answered, not 408",
+		!reply.empty() && !hasStatus(reply, "408"));
+	close(client);
+
+	client = connectTo(8800);
+	spin(loop, 2);
+	sendAll(client, "POST /upload HTTP/1.1\r\nHost: x\r\nContent-Length: 6\r\n\r\nx");
+	spin(loop, 2);
+	usleep(2200000);
+	spin(loop, 4);
+	check("body silent past the deadline: 408", hasStatus(readNow(client), "408"));
+	close(client);
+}
+
 static void	testIdleKeepAlive(const Config &config)
 {
 	EventLoop	loop(config);
@@ -869,6 +910,8 @@ public:
 			shell(argv, "echo early");
 		else if (name == "detach")
 			shell(argv, "echo hi; exec >&-; exec sleep 30");
+		else if (name == "trickle")		// 3 s of output, a line every 0.5 s
+			shell(argv, "for i in 1 2 3 4 5 6; do echo $i; sleep 0.5; done");
 		return (result);	// "empty": no argv, cannot start
 	}
 
@@ -1088,6 +1131,27 @@ static void	testCgiTimeout(const Config &config)
 	noChildrenWithin(loop, 2000);
 }
 
+// The CGI timeout counts silence, not running time: a script that keeps
+// writing for 3 s is not killed by a 1 s timeout.
+static void	testCgiKeepsWriting(const Config &config)
+{
+	CgiTestHandler	handler(config);
+	EventLoop		loop(config, handler);
+	int				client;
+
+	std::cout << "-- CGI: a script that keeps writing is not timed out"
+		<< std::endl;
+	loop.setCgiTimeout(1);
+	loop.open();
+	client = connectTo(8800);
+	spin(loop, 1);
+	sendAll(client, "GET /cgi/trickle HTTP/1.1\r\nHost: x\r\n\r\n");
+	checkEqual("3 s of output, 1 s timeout: all of it",
+		bodyOf(awaitResponse(loop, client, 6000)), "exited\n1\n2\n3\n4\n5\n6\n");
+	check("reaped", noChildrenWithin(loop, 1000));
+	close(client);
+}
+
 static void	testCgiDetached(const Config &config)
 {
 	CgiTestHandler	handler(config);
@@ -1180,6 +1244,7 @@ int	main(void)
 	testHttp10(config);
 	testRefused(config);
 	testRequestDeadline(config);
+	testBodyKeepsMoving(config);
 	testIdleKeepAlive(config);
 	testHalfClosePipelined(config);
 	testLargeUpload(config);
@@ -1191,6 +1256,7 @@ int	main(void)
 	testCgiPipelined(config);
 	testCgiLargeBody(config);
 	testCgiTimeout(config);
+	testCgiKeepsWriting(config);
 	testCgiDetached(config);
 	testCgiClientGone(config);
 	testCgiShutdown(config);

@@ -7,9 +7,7 @@ python3 tests/run_tests.py -k test_http     # one module, class or test (substri
 python3 tests/run_tests.py -f               # stop at the first failure
 ```
 
-Python 3 and its standard library only (`unittest`, `socket`, `subprocess`): nothing to
-install. Linux only (`/proc`, `ss`). The runner exits 1 if anything fails, which is
-what CI checks. The whole suite takes about 30 s; most of it is the C++ unit tests.
+Python 3 and its standard library only (`unittest`, `socket`, `subprocess`). Linux only (`/proc`, `ss`). The runner exits 1 if anything fails, for CI checks.
 
 ---
 
@@ -20,11 +18,9 @@ what CI checks. The whole suite takes about 30 s; most of it is the C++ unit tes
 | C++ unit tests | one module, no binary: parser, routing, config, the loop with a stand-in handler | `tests/unit/*.cpp` |
 | Python suite | the real `./webserv` on a real config, through real sockets | `tests/py/*.py` |
 
-The Python suite does not repeat what the unit tests already prove. It checks what
-only the whole binary can show: the right status line and page reach the client, the
+The Python suite checks the whole binary: the right status line and page reach the client, the
 connection closes when it should, and the server is still alive afterwards.
 
-`curl` was dropped on purpose: it cleans up requests, so it cannot send a broken one.
 The suite writes raw bytes (`common.build`, `common.chunked`) and reads the answer
 itself (`common.Client`).
 
@@ -72,7 +68,43 @@ autoindex ones there when it lands: that is the config the evaluator will start.
 
 ## Not covered here
 
-- **408**: the request deadline is 30 s in the binary; `tests/unit/loop.cpp` checks it
-  with shortened clocks.
-- **Siege** and long stress runs: #22.
-- **The 42 tester** (`tests/tester`): #20.
+- **408 and 504**: the clocks are 30 s in the binary; `tests/unit/loop.cpp` checks them
+  with shortened clocks (header deadline, a moving and a stalled body, a script that
+  keeps writing).
+- **Siege**, valgrind and long stress runs: the manual *Heavy* workflow, see below.
+- **The 42 tester** (`tests/tester`): run on its own, see below.
+
+---
+
+## The 42 tester
+
+```sh
+make && python3 tests/run_tester.py     # about 6 minutes; exit 0 when the tester passes
+```
+
+`run_tester.py` starts `./webserv` on `tests/configs/tester.conf`, adds the
+`cgi_ext .bla <repo>/tests/cgi_tester` line (an interpreter must be an absolute path),
+presses Enter through the tester's intro and prints its output. `tests/YoupiBanane/` is
+the tree the tester asks for. Use a normal build: the tester sends 100 MB bodies, and
+under the sanitizers that is very slow.
+
+Two answers follow the tester rather than nginx (ARCHITECTURE.md sections 4 and 6): a
+folder without an index file is 404, not 403, and a `.bla` URL with no file behind it
+still runs `cgi_tester`.
+
+---
+
+## Heavy checks in CI (manual)
+
+`.github/workflows/heavy.yml` runs only from the Actions tab (*Run workflow*, any
+branch); no PR waits on it. Three jobs side by side, a normal build each:
+
+| job | what | about |
+|---|---|---|
+| 42 tester | `tests/run_tester.py` | 7 min |
+| siege | `.github/scripts/stress.py siege`: 25 clients (the evaluation sheet), 255 clients, keep-alive, CGI, a URL mix with uploads and a refused 2 MB body; availability >= 99.5 %, fds back, no child left, memory flat | 2 min |
+| valgrind | `.github/scripts/stress.py valgrind`: memcheck with `--track-fds` under siege and raw-socket load, then SIGINT: exit 0, 0 errors, 0 bytes in use, no fd left open; the log is kept as an artifact on failure | 1 min |
+
+The stress script runs locally too, with siege / valgrind installed:
+`python3 .github/scripts/stress.py siege` (`SIEGE` / `VALGRIND` override the paths). It
+removes the files its uploads add to `www/uploads`.

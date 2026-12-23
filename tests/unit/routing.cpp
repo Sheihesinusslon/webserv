@@ -136,8 +136,8 @@ static void	testMethods(const RequestHandler &handler)
 static void	testDispatch(const RequestHandler &handler)
 {
 	std::cout << "-- dispatch and root" << std::endl;
-	check("CGI extension reaches its handler: no such script, 404",
-		hasStatus(ask(handler, "GET /cgi-bin/run.py?x=1"), "404 "));
+	check("CGI extension reaches its handler: the script runs, even missing",
+		ask(handler, "GET /cgi-bin/run.py?x=1").kind == HandlerResult::CgiPending);
 	check("other files in /cgi-bin too",
 		hasStatus(ask(handler, "GET /cgi-bin/page.txt"), "200 "));
 	check("no root: no 403 from routing, GET answers 404",

@@ -56,7 +56,7 @@ enum CgiOutcome
 {
 	CgiExited,		// stdout reached EOF and the script exited: its output decides
 	CgiCrashed,		// the script died from a signal the loop did not send: 502
-	CgiTimedOut,	// the loop killed it after CGI_TIMEOUT_SEC: 504
+	CgiTimedOut,	// the loop killed it, silent for CGI_TIMEOUT_SEC: 504
 	CgiNotStarted	// pipe or fork failed in the server: 500
 };
 
@@ -102,6 +102,8 @@ private:
 							const Client &client) const;
 	int					findRoute(const HttpRequest &request,
 							const Client &client, Route &route) const;
+	bool				scriptMissing(const HttpRequest &request,
+							const Client &client) const;
 
 	const Config	&_config;
 };

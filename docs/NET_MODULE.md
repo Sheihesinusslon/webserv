@@ -79,8 +79,8 @@ listener and the reason, main exits 1. Sockets already opened are released.
   |       error / done     close it
   |       CGI pipe         write() or read() once; stdout at EOF -> answer
   |
-  |  4. checkTimeouts      too slow to send a request -> 408; silent too long -> close;
-  |                        script too slow -> killed, 504; reap answered scripts
+  |  4. checkTimeouts      headers too slow or body stalled -> 408; silent too long ->
+  |                        close; script silent too long -> killed, 504; reap answered scripts
   |
   v
   run() repeats this until a stop is requested
@@ -195,12 +195,26 @@ sent, at the latest at the CGI timeout.
 | clock | starts | reset by new bytes? | when it runs out |
 |---|---|---|---|
 | **idle timer** (60 s) | at every byte sent or received | yes | close quietly |
-| **request deadline** (30 s) | at the first byte of a request | **no** | answer **408**, then close |
-| **CGI clock** (30 s) | when a script starts | **no** | kill it, answer **504** |
+| **request deadline** (30 s) | at the first byte of a request | **no** for the headers; **yes** once the body starts | answer **408**, then close |
+| **CGI clock** (30 s) | when a script starts | yes: any byte to its stdin or from its stdout | kill it, answer **504** |
 
 Why two: a client can send one byte every few seconds. Each byte resets the idle timer,
 so on its own that timer would keep the connection open forever. The deadline does not
-care about new bytes: a request that is not complete after 30 s gets 408.
+care about new header bytes: headers not complete after 30 s get 408.
+
+**Bodies and scripts are timed by silence, not by length**, as nginx does
+(`client_body_timeout`, `fastcgi_read_timeout`: the time between two reads). A fixed
+deadline for the whole request cut off honest large uploads under load: the 42
+tester's last test (20 clients x 5 POSTs of 100 MB through `cgi_tester`) got 408 for
+every body that took more than 30 s to arrive, then 504 for every script that needed
+more than 30 s to move 100 MB in and out. Now a body or a script that keeps moving is
+never cut off; one that stalls for 30 s still is. The price, as in nginx: a client
+trickling a body one byte at a time keeps its connection. The headers' fixed deadline
+still drops header slowloris clients, and fd exhaustion is handled (section
+*Limits*).
+
+A bigger `RECV_CHUNK_SIZE` (64 KB instead of 8 KB) was tried and did not help: the 20
+uploads finished no faster, and pipelined requests cost more copies per read.
 
 The idle timer handles everything else: a keep-alive connection that goes quiet, or a
 client that stops reading. No request is in progress there, so there is nobody to
@@ -305,7 +319,8 @@ subject allows; never after `recv` / `send`.)
 - keep-alive, three pipelined requests answered in order, HTTP/1.0 with and without
   keep-alive
 - 400 and 413 close the connection
-- a client sending one byte every 100 ms gets 408
+- a client sending one byte every 100 ms gets 408; a body that keeps moving past the
+  deadline is answered, one that stops gets 408
 - a quiet keep-alive connection is closed without an answer
 - half-close after several requests, and after an unfinished one
 - a 12 MB upload; pipelining without reading (the client blocks, memory stays flat);
@@ -317,7 +332,8 @@ subject allows; never after `recv` / `send`.)
   out, no body, working directory, environment, missing interpreter, no argv, killed by
   a signal, no server socket in the child (`/proc/$$/fd`), a script that never reads
   its body, pipelined requests after scripts, 2 MB echoed in order, an endless script
-  -> timed out while another client is served, a script that closes stdout and keeps
+  -> timed out while another client is served, a script that keeps writing past the
+  timeout -> not killed, a script that closes stdout and keeps
   running (answered at once, reaped at the timeout), 20 clients resetting mid-script
   (no child left, fd count back), shutdown with a script running (no child left)
 
