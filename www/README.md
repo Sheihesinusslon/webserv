@@ -2,8 +2,8 @@
 
 This tree is what GET / POST / DELETE / CGI open. Requests are routed and the
 scripts in `www/cgi-bin/` run (`hello.php` needs `/usr/bin/php-cgi`).
-GET serves the files (autoindex listing to come), POST stores uploads, DELETE removes
-them.
+GET serves the files and lists folders where `autoindex on` (try `/assets/gallery/`
+and `/uploads/`), POST stores uploads, DELETE removes them.
 
 Paths follow **alias** semantics: the location prefix is stripped, then `root` is
 prepended. So `location /assets` with inherited `root www/site` maps

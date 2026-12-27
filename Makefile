@@ -28,6 +28,7 @@ SRC_NET = \
 	net/Socket.cpp
 
 SRC_HTTP = \
+	http/Autoindex.cpp \
 	http/Cgi.cpp \
 	http/Delete.cpp \
 	http/ErrorPage.cpp \
