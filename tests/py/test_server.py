@@ -82,6 +82,18 @@ class DefaultConf(ServerCase):
 		self.assertAnswer(response, 301)
 		self.assertEqual(response.header("location"), "/gallery/")
 
+	def test_autoindex_lists_a_folder_and_its_links_work(self):
+		response = fetch(8081, target="/assets/gallery/")
+		self.assertAnswer(response, 200)
+		self.assertEqual(response.header("content-type"), "text/html")
+		self.assertIn(b"<title>Index of /assets/gallery/</title>", response.body)
+		self.assertIn(b'<a href="../">../</a>', response.body)
+		self.assertIn(b'<a href="one.txt">one.txt</a>', response.body)
+		self.assertAnswer(fetch(8081, target="/assets/gallery/one.txt"), 200)
+
+	def test_folder_without_autoindex_is_404(self):
+		self.assertAnswer(fetch(8081, target="/gallery/"), 404)
+
 	def test_get_missing_file_is_404_with_custom_page(self):
 		response = fetch(8081, target="/missing")
 		self.assertAnswer(response, 404)

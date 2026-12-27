@@ -1,4 +1,5 @@
 #include "http/StaticFile.hpp"
+#include "http/Autoindex.hpp"
 #include "http/ErrorPage.hpp"
 #include "http/FileUtils.hpp"
 #include "http/HttpUtils.hpp"
@@ -108,7 +109,8 @@ static HttpResponse	directory(const Route &route)
 		if (status != 404)					// there, but not readable
 			return (errorResponse(status, route.server));
 	}
-	// #12: if (route.location->autoindex) return (directoryListing(route));
+	if (route.location->autoindex)
+		return (directoryListing(route));
 	// nginx says 403 here; the 42 tester expects 404 (GET /directory/Yeah)
 	return (errorResponse(404, route.server));
 }

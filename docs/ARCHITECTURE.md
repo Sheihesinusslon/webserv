@@ -9,7 +9,7 @@ the contracts between modules, and how each subject requirement maps to an owner
 |---|---|
 | A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath; paths on disk checked at load, as warnings |
 | B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion, CGI scripts run through the same `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
-| C - http & handlers | **in progress** - request parser, response builder and error pages, routing, CGI and GET on files done: every request is routed and refused, sent to a CGI script, or dispatched; GET serves files (autoindex listing to come), POST stores uploads (section 4, *Uploads*), DELETE removes files (section 6) |
+| C - http & handlers | **in progress** - request parser, response builder and error pages, routing, CGI and GET on files done: every request is routed and refused, sent to a CGI script, or dispatched; GET serves files and lists folders (autoindex), POST stores uploads (section 4, *Uploads*), DELETE removes files (section 6) |
 | CGI | **done**, with the bonus *multiple CGI* - C describes the script as a `CgiJob`, B runs it (section 4); Python and PHP side by side, checked with `www/cgi-bin`, `tests/cgi_tester` and chunked bodies |
 | `www/` content | **done** - a demo tree for `config/default.conf`, see [www/README.md](../www/README.md) |
 | test suite | **done** - `make test` runs `tests/run_tests.py`: config checks, the real binary over raw sockets, CGI, limits, and the C++ unit tests. See [TESTING.md](TESTING.md) |
@@ -562,14 +562,15 @@ Decisions checked by `tests/unit/routing.cpp`:
 ### GET on files
 
 `serveStatic()` (`StaticFile.hpp`) answers a GET that is not CGI, from `route.file`.
-Checked by `tests/unit/static_file.cpp`; the status codes are nginx's.
+Checked by `tests/unit/static_file.cpp`, the listing by `tests/unit/autoindex.cpp`; the
+status codes are nginx's.
 
 | Request | Answer |
 |---|---|
 | a regular file | 200, `Content-Type` from the extension (`mimeType()`), unknown: `application/octet-stream` |
 | a folder, URL without `/` at the end | 301, `Location:` the same URL with `/` (encoded, query kept) |
 | a folder, URL with `/` | its `index` file, 200 |
-| no index file | the listing if `autoindex on` (to come), otherwise 404 |
+| no index file | the listing (`Autoindex.hpp`) if `autoindex on`, otherwise 404 |
 | index there but not readable | 403 |
 | a file with `/` at the end (`/style.css/`) | 404 |
 | missing / not readable / location without `root` | 404 / 403 / 404 |
@@ -675,7 +676,7 @@ tests/
   unit/     config.cpp  matching.cpp  paths.cpp  listener.cpp  loop.cpp
             connection.cpp  http_request.cpp  handler.cpp
             http_response.cpp  uri.cpp  routing.cpp  cgi.cpp
-            static_file.cpp  upload.cpp  delete.cpp             - run by tests/py/test_unit.py
+            static_file.cpp  autoindex.cpp  upload.cpp  delete.cpp  - run by tests/py/test_unit.py
 ```
 
 `Listener` lives in `config/`, not `net/`: A produces it, B only consumes it. Keeping it
