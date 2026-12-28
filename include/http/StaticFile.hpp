@@ -7,12 +7,12 @@
 # include "http/Route.hpp"
 
 /*
-** GET on files (issue #11). ARCHITECTURE.md section 6, "GET".
+** GET on files. docs/HTTP_MODULE.md, "GET".
 **
 **   "/style.css"      a file                 -> 200, Content-Type text/css
 **   "/gallery"        a directory, no slash  -> 301, Location: /gallery/
 **   "/"               a directory            -> its index file, 200
-**   "/gallery/"       no index file          -> listing if autoindex (#12), else 404
+**   "/gallery/"       no index file          -> listing if autoindex on, else 404
 **   "/style.css/"     a file used as folder  -> 404
 **   missing / unreadable / no root           -> 404 / 403 / 404
 */

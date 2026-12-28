@@ -6,7 +6,7 @@
 
 /*
 ** The page for a folder that has no index file, when its location says
-** "autoindex on" (issue #12). Same layout as nginx:
+** "autoindex on". Same layout as nginx:
 **
 **   Index of /gallery/
 **   ../
