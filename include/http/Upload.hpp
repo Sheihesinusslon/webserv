@@ -7,7 +7,7 @@
 
 /*
 ** POST: stores the request body as files in the location's upload_store.
-** Rules and status codes: docs/ARCHITECTURE.md section 4, "Uploads".
+** Rules and status codes: docs/HTTP_MODULE.md, "POST: uploads".
 **
 **   multipart/form-data   every part with a filename becomes a file
 **   any other body        one file, named by the URL: POST /uploads/a.txt

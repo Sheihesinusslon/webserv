@@ -2,17 +2,26 @@
 
 Reference document for the team. Describes the module boundaries, who owns what,
 the contracts between modules, and how each subject requirement maps to an owner.
+Each module's internals have their own document:
+
+| module | document |
+|---|---|
+| A - config & routing | [CONFIG_MODULE.md](CONFIG_MODULE.md) |
+| B - transport & event loop | [NET_MODULE.md](NET_MODULE.md) |
+| C - HTTP & handlers | [HTTP_MODULE.md](HTTP_MODULE.md) |
+| tests | [TESTING.md](TESTING.md) |
 
 **Status**
 
 | part | state |
 |---|---|
 | A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath; paths on disk checked at load, as warnings |
-| B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion, CGI scripts run through the same `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
-| C - http & handlers | **in progress** - request parser, response builder and error pages, routing, CGI and GET on files done: every request is routed and refused, sent to a CGI script, or dispatched; GET serves files (autoindex listing to come), POST stores uploads (section 4, *Uploads*), DELETE removes files (section 6) |
-| CGI | **done**, with the bonus *multiple CGI* - C describes the script as a `CgiJob`, B runs it (section 4); Python and PHP side by side, checked with `www/cgi-bin`, `tests/cgi_tester` and chunked bodies |
+| B - transport & event loop | **done** - single `poll()`, keep-alive, pipelining, back-pressure, 408 for slow clients, lingering close, fd exhaustion, out of memory, CGI scripts in the same `poll()` |
+| C - HTTP & handlers | **done but autoindex** - parser, routing, error pages, GET, POST uploads, DELETE, CGI, autoindex |
+| CGI | **done**, with the bonus *multiple CGI* - Python and PHP side by side |
+| bonus: cookies & sessions | not started |
 | `www/` content | **done** - a demo tree for `config/default.conf`, see [www/README.md](../www/README.md) |
-| test suite | **done** - `make test` runs `tests/run_tests.py`: config checks, the real binary over raw sockets, CGI, limits, and the C++ unit tests. See [TESTING.md](TESTING.md) |
+| test suite | **done** - `make test`: config checks, the real binary over raw sockets, CGI, limits, the C++ unit tests; the 42 tester, siege and valgrind in a manual workflow |
 
 ---
 
@@ -39,9 +48,9 @@ and `main` as a last resort (see NET_MODULE.md, *When something throws*).
 
 Regular disk files are the exception. The subject says: "You are not required to use
 poll() (or an equivalent function) for regular disk files; read() and write() on them do
-not require readiness notifications". So C reads error pages (and later static files)
-directly, through `readFile()`, which refuses anything that is not a regular file.
-Sockets and pipes still go through the single `poll()`.
+not require readiness notifications". So C reads pages and writes uploads directly; it
+refuses anything that is not a regular file (a FIFO would block). Sockets and pipes
+still go through the single `poll()`.
 
 ---
 
@@ -135,6 +144,8 @@ Owns every file descriptor in the process.
 
 ### Part C — HTTP & Handlers
 
+> Parser, routing, method handlers, CGI: [HTTP_MODULE.md](HTTP_MODULE.md)
+
 Owns the protocol and the decision of what to do with a request.
 
 | In scope | Out of scope |
@@ -157,10 +168,9 @@ Owns the protocol and the decision of what to do with a request.
 
 ### Shared — testing and content
 
-The subject says *"Do not test with only one program. Write your tests in a more
-suitable language, such as Python or Golang."* Someone owns the `www/` tree, the extra
-`.conf` files, and a Python test suite. A's parser work finishes first, so this
-naturally lands there.
+The `www/` demo tree, the test configs
+and the Python suite are shared: each module adds its own checks
+([TESTING.md](TESTING.md)).
 
 ---
 
@@ -273,10 +283,14 @@ in the kernel (back-pressure); a running CGI counts the same way.
 If the headers are not complete within 30 s (`REQUEST_TIMEOUT_SEC`), or the body stops
 arriving for 30 s, B calls `timeout()` and sends what it returns: a **408**, then the
 connection closes. This also catches a client that sends header bytes one at a time; a
-large body that keeps moving is never cut off (NET_MODULE.md, *Two clocks*).
+large body that keeps moving is never cut off (NET_MODULE.md, *Clocks*).
 
 Note for C: the request may be only half received, possibly without headers, so
 `timeout()` cannot count on `Host` to choose an error page.
+
+When a 408 or a parser error interrupts a request that announced a body, the client may
+still be sending it. B then closes gently, as nginx does, so the client reads the error
+instead of a reset (NET_MODULE.md, *Lingering close*). C does not need to know.
 
 #### CGI: the pending answer
 
@@ -324,7 +338,7 @@ enum CgiOutcome { CgiExited, CgiCrashed, CgiTimedOut, CgiNotStarted };
 ```
 
 Each fd and the pid have **one owner from creation to close: B**. C makes no syscall
-except reading the disk, so `handle()` can be unit-tested by checking the job it returns,
+except on disk files, so `handle()` can be unit-tested by checking the job it returns,
 and every grade-0 rule (`poll`, `fcntl`, no `errno` after I/O) lives in `src/net/`.
 B executes the job without reading it: it never interprets `env`, as it never reads a
 header. The exit code does not matter; the output decides, as in nginx.
@@ -351,120 +365,13 @@ the request stays alive until `finishCgi()`. While a script runs, `_out` is empt
 the connection is not idle: it counts as busy for back-pressure and a half-close keeps
 it, as for pending output.
 
-**From request to job, from output to response** (module C, `include/http/Cgi.hpp`),
-three pure functions:
+**C's side** - which script a URL runs, its environment, parsing its output, the
+404/403 checks before it runs, PHP: [HTTP_MODULE.md](HTTP_MODULE.md), *CGI*.
 
-```cpp
-bool   findCgiTarget(const LocationConfig &, const std::string &path,   // normalised, no query
-                     const std::string &query, CgiTarget &);            // false: not CGI
-CgiJob makeCgiJob(const CgiTarget &, const HttpRequest &, const Client &);
-bool   parseCgiOutput(const std::string &output, HttpResponse &);       // false: 502
-```
-
-`CgiTarget` holds what routing works out: the interpreter (`cgi_ext`), the
-script's path on disk (`resolvePath()`, empty when it escapes `root`: 403), `SCRIPT_NAME`
-and `PATH_INFO`, and the query string, still encoded. The script is the first path
-segment whose extension has a `cgi_ext`; the rest of the path is `PATH_INFO`
-(`/cgi-bin/x.py/a/b` -> `/cgi-bin/x.py` + `/a/b`).
-
-**One deviation from RFC 3875:** with nothing after the script, `PATH_INFO` should be
-empty; we set it to the script's URL path instead (`/cgi-bin/x.py`). The 42
-`cgi_tester` (Go's CGI library) rebuilds the URL from `REQUEST_URI` and answers
-`500 PATH_INFO not found` / `PATH_INFO incorrect` unless `PATH_INFO` equals its decoded
-path. With an extra path (`/x.py/a/b`) `PATH_INFO` stays RFC-correct (`/a/b`).
-
-- **The job.** `argv = { interpreter, script }`, `dir` = the script's directory. The
-  child runs in `dir`, so a relative script is passed by its file name (`hello.py`),
-  also as `SCRIPT_FILENAME`; an absolute one is kept. There is no `getcwd` in the
-  subject's list to make it absolute.
-- **The environment.** `GATEWAY_INTERFACE`, `SERVER_SOFTWARE`, `SERVER_PROTOCOL`,
-  `SERVER_NAME` (the `Host` without its port, else the address reached), `SERVER_PORT`,
-  `REQUEST_METHOD`, `REQUEST_URI`, `SCRIPT_NAME`, `SCRIPT_FILENAME`, `PATH_INFO`,
-  `QUERY_STRING` (set even when empty), `REMOTE_ADDR`, `REMOTE_PORT`,
-  `REDIRECT_STATUS=200` (php-cgi refuses to run without it), `CONTENT_LENGTH` (the
-  de-chunked size) when there is a body, `CONTENT_TYPE`, and every other header as
-  `HTTP_*` - except `Transfer-Encoding` (the body is no longer chunked) and `Proxy`
-  (`HTTP_PROXY` would set the script's proxy: "httpoxy").
-- **The output.** Headers end at the first empty line, `\n` or `\r\n`. At least one of
-  `Status`, `Content-Type`, `Location` is required (RFC 3875). `Status` sets the code,
-  with our reason phrase; `Location` without `Status` gives 302; a `Content-Length`
-  cuts the body, and one longer than the output is a 502; without it the body runs to
-  EOF. Other headers pass through, except those `HttpResponse` writes itself.
-- **`finishCgi()`**: `CgiExited` -> the parsed answer, or 502 (404 when the script file
-  does not exist: that is why the answer is missing); `CgiCrashed` -> 502 even
-  with output; `CgiTimedOut` -> 504; `CgiNotStarted` -> 500. Errors use the server's
-  `error_page`; keep-alive and `HEAD` follow the request.
-
-**In `handle()`:** once routing has passed (location, redirect, method, `root`),
-`findCgiTarget()` decides whether the request is CGI. If it is, the script must be a
-regular file the server may read (`checkFile()`, `FileUtils.hpp`): a directory or
-unreadable file -> 403, a location without `root` -> 404 (no files there, as for GET).
-Then `handle()` returns `CgiPending{makeCgiJob(...)}`. The script needs no execute bit:
-the interpreter runs it.
-
-**A missing script still runs**, as nginx hands any matching URL to FastCGI without
-looking at the disk. The 42 tester requires it: `POST /directory/youpla.bla` must reach
-`cgi_tester`, which answers without reading the file. Where the interpreter needs the
-file, it writes no valid answer (`python3 missing.py` prints nothing), and
-`finishCgi()` answers 404 instead of 502 because the file is not there.
-
-**Tests:** `tests/unit/cgi.cpp` checks the three functions and the job `handle()`
-returns (`tests/configs/valid/cgi.conf`); the loop's tests run hand-made jobs through a
-stand-in handler (`RequestHandler`'s methods are virtual for that);
-`tests/py/test_cgi.py` runs the scripts in `tests/cgi/` and `tests/cgi_tester` through
-the real server: query, `PATH_INFO`, `HTTP_*`, POST and chunked bodies, 300 KB both
-ways, 502 / 302 / 404 / 403, no zombie left. The PHP checks run when
-`/usr/bin/php-cgi` is installed and are skipped otherwise.
-
-**Several interpreters (bonus).** A location may list several `cgi_ext` lines; the
-extension of the script picks the interpreter, so nothing else changes per language.
-`config/default.conf` maps `.py` to `python3` and `.php` to `php-cgi`. PHP needs no
-special case in the server, but `php-cgi` is strict about its environment:
-
-- `REDIRECT_STATUS` must be set, or `php-cgi` refuses to run the script
-  (`cgi.force_redirect`, its protection against being called directly).
-- It opens the script from `SCRIPT_FILENAME`, not from `argv`. The relative name
-  (`hello.php`) works because the child is already in the script's directory.
-- It parses the query and a form body itself (`$_GET`, `$_POST`), from
-  `QUERY_STRING`, `CONTENT_TYPE` and `CONTENT_LENGTH`; a chunked upload reaches it as
-  a plain body with its de-chunked length.
-- `http_response_code()` and `header("Location: ...")` become `Status` and `Location`
-  lines; a fatal error becomes `Status: 500`. Its error messages go to stderr, which the
-  script shares with the server, so they end up in the server's log.
-
-Where `php-cgi` is not installed, `webserv -t` warns about the interpreter, and a
-`.php` request gets 502: the child cannot `execve` and writes nothing. The demo scripts
-`www/cgi-bin/hello.py` and `hello.php` show a form that posts to itself, so both run
-from a browser, GET and POST.
-
-### Uploads (POST)
-
-Every POST that is not CGI goes to `storeUpload()` (`include/http/Upload.hpp`). The
-location needs `upload_store` (403 without it) and that directory must be writable (500
-otherwise; `webserv -t` already warns at load).
-
-| body | stored as |
-|---|---|
-| `multipart/form-data` | one file per part with a `filename`; plain fields are ignored; no file at all: 400 |
-| anything else | one file named by the URL: `POST /uploads/a.txt` -> `a.txt`, `POST /uploads` -> `upload-<unix time>` |
-
-- **Names stay in the store.** A multipart `filename` keeps only its last segment
-  (`../../a.txt`, `C:\x\a.txt` -> `a.txt`). A hidden name (leading `.`, so `..` too), a
-  control byte or more than 255 bytes: 400. A folder in the URL (`/uploads/sub/a.txt`):
-  403, the store is flat.
-- **Nothing is overwritten.** Files are opened with `O_CREAT | O_EXCL`; a taken name
-  becomes `a-1.txt`, `a-2.txt`, ... (409 after 1000).
-- **All or nothing.** The whole body is checked before the first write (bad multipart:
-  400). If a write fails, the files already written by that request are removed: 500.
-- **201 Created**, a `text/plain` list of what was stored, and `Location` for the first
-  file when a GET can reach it: when the location's `root` is the upload store, as in
-  `config/default.conf`.
-- `client_max_body_size` is enforced before, by the parser (413 at `HeadersDone`). The
-  body arrives de-chunked; disk files need no `poll()` (subject).
-
-**Tests:** `tests/unit/upload.cpp` (`tests/configs/valid/upload.conf`), and
-`tests/py/test_upload.py` on the real binary: multipart, raw body, chunked, renaming,
-413.
+**Tests:** `tests/unit/cgi.cpp` checks C's functions and the job `handle()` returns; the
+loop's tests run hand-made jobs through a stand-in handler (`RequestHandler`'s methods
+are virtual for that); `tests/py/test_cgi.py` runs real scripts and `tests/cgi_tester`
+through the real server.
 
 ---
 
@@ -473,20 +380,16 @@ otherwise; `webserv -t` already warns at load).
 1. **B** — `poll()` reports a listening socket is readable; `accept()` a client.
 2. **B** — `poll()` reports the client is readable; `recv()` into its input buffer.
 3. **C** — `feed()` the new bytes. At `HeadersDone`, `bodyLimit()` sets the location's
-   body limit before the body is read. Not complete yet? Return to the loop. Lines may
-   end with CRLF or a bare LF (RFC 9112 section 2.2, as nginx does; `nc` sends bare LF).
+   body limit before the body is read. Not complete yet? Return to the loop.
 4. **C** — normalise the target (`normalizeTarget()`, `Uri.hpp`): split off the query,
-   percent-decode, resolve `.` / `..`. Bad input is 400. An absolute-form target
-   (`GET http://host:8080/a HTTP/1.1`, RFC 9112 section 3.2.2) was already reduced to
-   `/a` by the parser, and its `host:8080` replaces the `Host` header.
+   percent-decode, resolve `.` / `..`. Bad input is 400.
 5. **A** — resolve `host:port` + `Host` to a `ServerConfig`, then the normalised path to
    a `LocationConfig` (none: 404).
 6. **C** — enforce the location's rules, in this order: redirect (its `return` code,
    with `Location`), allowed method (405, with `Allow`), then `resolvePath()` (empty: 403).
    The body limit (413) was already applied at `HeadersDone`.
-7. **C** — dispatch with a `Route` (`Route.hpp`) to the handler: a `cgi_ext` match starts
-   a CGI, otherwise GET reads a file or lists a folder, POST stores an upload, DELETE
-   deletes a file.
+7. **C** — dispatch with a `Route` (`Route.hpp`): a `cgi_ext` match starts a CGI,
+   otherwise GET reads a file, POST stores an upload, DELETE deletes a file.
 8. **C** — serialize status line, headers, and body into one buffer.
 9. **B** — `poll()` reports the client is writable; `send()` part of the buffer.
    Repeat until drained.
@@ -494,118 +397,43 @@ otherwise; `webserv -t` already warns at load).
     sent the next request, serve it.
 
 At no point does C call `recv`, `send`, or `poll`. At no point does B inspect a header.
+Steps 3 to 8 in detail: [HTTP_MODULE.md](HTTP_MODULE.md).
 
 ---
 
 ## 6. Resolution rules
 
 Both are **code**, not config; nginx works the same way. The config only supplies inputs.
+Worked examples: [CONFIG_MODULE.md](CONFIG_MODULE.md), *Matching rules*.
 
 ### Which server block
 
 1. Narrow to blocks listening on the connection's local `host:port`; if none, to the
    blocks on the wildcard (`0.0.0.0` / `[::]`) of that port, as in nginx.
-2. Exact `server_name` match against the request's `Host` header.
+2. Exact `server_name` match against the request's `Host` header (port stripped,
+   lowercased: host names are case-insensitive, paths are not).
 3. No match: the block **without a `server_name`** on that `host:port` is the default.
 4. No nameless block either: the **first block declared** for that `host:port`.
 
 Validation guarantees at most one nameless block per listener, so step 3 is never
 ambiguous. This differs from nginx (first declared, or `default_server`) but is
 order-independent and matches how people read a config: the unnamed block is the
-catch-all.
-
-The `Host` header is normalised first - `:port` stripped, then lowercased - and
-`server_name` values are lowercased at load, so the comparison is a plain `==`.
-Host names are case-insensitive (RFC 9110); paths are not.
-
-Wildcards, regex and nginx's `default_server` flag are out of scope.
+catch-all. Wildcards, regex and nginx's `default_server` flag are out of scope.
 
 ### Which location
 
 Longest matching prefix wins. Order in the file is irrelevant. The subject states no
 regex is required, which removes nginx's `=`, `^~`, `~` and `~*` modifiers entirely.
 
-Two rules that matter more than the algorithm:
-
-- **Normalise before matching — C's job, step 4 above:** strip the query string,
-  percent-decode, then resolve `.` and `..`, in that order. Matching first and
-  normalising later lets `/uploads/../../etc/passwd` inherit `/uploads`' permissions
-  and then escape the root. `resolvePath()` re-checks containment afterwards regardless,
-  so a caller that forgets cannot open a hole.
+- **Normalise before matching** (step 4 above). Matching first would let
+  `/uploads/../../etc/passwd` inherit `/uploads`' permissions and then escape the root.
+  `resolvePath()` re-checks containment regardless, so a caller that forgets cannot
+  open a hole.
 - **Location paths are normalised at load:** `location /trailing/` is stored as
-  `/trailing`, so both spellings behave identically.
-- **Prefix boundary:** nginx's prefix match is a pure string prefix, so `location /assets`
-  also matches `/assetsfoo`. Requiring the match to end at a `/` or end-of-string avoids
-  that surprise. It deviates from nginx; nothing in the evaluation tests it.
-
-### Routing rules
-
-Decisions checked by `tests/unit/routing.cpp`:
-
-- **`..` above `/` is 400**, as in nginx: `/uploads/../../etc/passwd` is refused while
-  cleaning, before any location is matched. So are bad `%` escapes and escaped control
-  bytes (`%00`-`%1F`, `%7F`).
-- **A location without `allow_methods` accepts GET only.** Forgetting the line makes a
-  location read-only, never writable. nginx allows every method there, but has no
-  DELETE handler; this server has one.
-- **HEAD is allowed only where it is listed.** `allow_methods` does not accept `HEAD`
-  today, so HEAD always gets 405, as the 42 tester expects for `/`.
-- **A location without `root` is not refused with 403.** `route.file` is then empty and
-  the method handler decides (GET and DELETE: 404; POST uses `upload_store`). The 403 check runs
-  whenever a root is set.
-- **`bodyLimit()` uses the same cleaned path**, so `/upload/../x` cannot borrow
-  `/upload`'s larger limit.
-- **CGI comes after these checks**: a script in a location that refuses the method
-  gets 405, never runs. Not a readable regular file 403; a missing one runs, and 404 if
-  it gives no valid answer (section 4).
-
-### GET on files
-
-`serveStatic()` (`StaticFile.hpp`) answers a GET that is not CGI, from `route.file`.
-Checked by `tests/unit/static_file.cpp`; the status codes are nginx's.
-
-| Request | Answer |
-|---|---|
-| a regular file | 200, `Content-Type` from the extension (`mimeType()`), unknown: `application/octet-stream` |
-| a folder, URL without `/` at the end | 301, `Location:` the same URL with `/` (encoded, query kept) |
-| a folder, URL with `/` | its `index` file, 200 |
-| no index file | the listing if `autoindex on` (to come), otherwise 404 |
-| index there but not readable | 403 |
-| a file with `/` at the end (`/style.css/`) | 404 |
-| missing / not readable / location without `root` | 404 / 403 / 404 |
-| the file cannot be opened (e.g. out of fds) | 500 |
-
-A folder without an index file is 404, not nginx's 403: the 42 tester requires it
-(`GET /directory/Yeah`). An index that exists but cannot be read stays 403.
-
-The 301 matters for relative links: on `/gallery` a link to `one.txt` resolves to
-`/one.txt`, on `/gallery/` to `/gallery/one.txt`. The whole file is read into memory
-(`readFile()`), which suits the sizes this server serves.
-
-### DELETE on files
-
-`deleteFile()` (`Delete.hpp`) answers a DELETE that is not CGI, from `route.file`.
-Checked by `tests/unit/delete.cpp` and `tests/py/test_upload.py`.
-
-| Request | Answer |
-|---|---|
-| a regular file | removed, 204, no body |
-| missing, or a path through a file (`/a.txt/x`) | 404 |
-| a folder, with or without `/` at the end | 403, nothing removed |
-| a file with `/` at the end (`/a.txt/`) | 404, as for GET |
-| the folder holding the file is not writable | 403 |
-| location without `root` | 404 |
-| the removal fails anyway | 500 |
-
-- **The folder decides, not the file.** Removing a name changes the folder that holds
-  it, so the check is `access(folder, W_OK | X_OK)`; an unreadable file in a writable
-  folder is removed, as `rm` and nginx do.
-- **Any file under the location's `root`**, not only uploads: `allow_methods` is the
-  authorisation, and `resolvePath()` keeps the file inside the root.
-- **Folders are never removed.** nginx's dav module would delete one sent with a `/`;
-  this server answers 403, so a folder can never be emptied by mistake.
-- **`std::remove()`**, from `<cstdio>`: `unlink` is not in the subject's list, and
-  nothing on it removes a file. `std::remove` is C++98, like `std::time` for timeouts.
+  `/trailing`.
+- **Prefix boundary:** the match must end at a `/` or end-of-string, so
+  `location /assets` does not match `/assetsfoo`. nginx uses a pure string prefix; this
+  deviation is deliberate and nothing in the evaluation tests it.
 
 ### `root` semantics
 
@@ -616,6 +444,13 @@ The subject's example is **alias** semantics, not nginx's `root`:
 
 The location prefix is **stripped**. Real nginx `root` would yield
 `/tmp/www/kapouet/pouic/toto/pouet`. Follow the subject.
+
+### What C decides
+
+Routing rules (GET-only default, HEAD, a location without `root`), and the status
+codes of GET, POST, DELETE and CGI: [HTTP_MODULE.md](HTTP_MODULE.md). Two answers
+follow the 42 tester rather than nginx: a folder without an index file is 404, not
+403, and a CGI URL with no file behind it still runs the interpreter.
 
 ---
 
@@ -653,29 +488,25 @@ Decisions baked in:
 
 ```
 include/
-  webserv.hpp                                            shared constants
-  config/   Config.hpp  ServerConfig.hpp  LocationConfig.hpp  Listener.hpp
-            ConfigParser.hpp  ConfigTokenizer.hpp  ConfigDump.hpp     (A)   exists
-  net/      Socket.hpp  EventLoop.hpp  Connection.hpp                  (B)   exists
-  http/     HttpRequest.hpp  RequestHandler.hpp  HttpResponse.hpp    (C)   exists
-            HttpStatus.hpp  ErrorPage.hpp  HttpUtils.hpp  FileUtils.hpp
-            Uri.hpp  Route.hpp
-            StaticFile.hpp  Upload.hpp  Delete.hpp  GET, POST, DELETE (C)   exists
-            Cgi.hpp        CgiTarget, environment, output parsing    (C)   exists
-  net/      CgiProcess.hpp running a CgiJob: pipes, fork, kill, reap (B)   exists
+  webserv.hpp   shared constants: limits, timeouts, defaults
+  config/   Config  ServerConfig  LocationConfig  Listener                      (A)
+            ConfigTokenizer  ConfigParser  ConfigDump
+  net/      Socket  EventLoop  Connection  CgiProcess                            (B)
+  http/     HttpRequest  RequestHandler  Route  Uri                              (C)
+            HttpResponse  HttpStatus  ErrorPage
+            StaticFile  Upload  Delete  Cgi        GET, POST, DELETE, CGI
+            FileUtils  HttpUtils
   bonus/    bonus-only headers
 src/
-  config/  net/  http/  main.cpp                                           exists
+  main.cpp  config/  net/  http/  bonus/
 tests/
-  run_tests.py  runs everything below (python3, standard library only)
-  run_tester.py the 42 tester on configs/tester.conf and YoupiBanane/
-  py/       the Python suite, see TESTING.md
-  configs/  valid/, invalid/ and warn/ fixtures
-  cgi/      scripts for the CGI checks; cgi_tester, tester: the 42 binaries
-  unit/     config.cpp  matching.cpp  paths.cpp  listener.cpp  loop.cpp
-            connection.cpp  http_request.cpp  handler.cpp
-            http_response.cpp  uri.cpp  routing.cpp  cgi.cpp
-            static_file.cpp  upload.cpp  delete.cpp             - run by tests/py/test_unit.py
+  run_tests.py   runs everything below (python3, standard library only)
+  run_tester.py  the 42 tester (tester) on configs/tester.conf and YoupiBanane/
+  py/            the Python suite
+  unit/          one C++ program per topic, run by py/test_unit.py
+  configs/       valid/, invalid/ and warn/ fixtures
+  cgi/           scripts for the CGI checks; cgi_tester: the 42 CGI binary
+  www/           a small tree for the test configs
 ```
 
 `Listener` lives in `config/`, not `net/`: A produces it, B only consumes it. Keeping it
@@ -700,33 +531,4 @@ SRC        = main.cpp $(SRC_CONFIG) $(SRC_NET) $(SRC_HTTP)
 ```
 
 ---
-
-## 9. Subject requirement → owner
-
-| Requirement (subject §) | Owner |
-|---|---|
-| Config file as argument or default path (IV.1) | A |
-| Interface:port pairs, multiple ports, different content (IV.3) | A + B |
-| Error page configuration (IV.3) | A |
-| Default error pages when none provided (IV.1) | C |
-| `client_max_body_size` (IV.3) | A defines, C enforces |
-| Accepted methods per route (IV.3) | A defines, C enforces |
-| HTTP redirection (IV.3) | A defines, C emits |
-| Route → directory mapping (IV.3) | A |
-| Directory listing on/off (IV.3) | A defines, C generates |
-| Default file for a directory (IV.3) | A defines, C resolves |
-| Upload authorisation and storage location (IV.3) | A defines, C stores |
-| CGI by file extension (IV.3) | A defines, C describes the job, B runs it |
-| Single `poll()`, non-blocking, no `errno` after I/O (IV.1) | **B alone** |
-| Never hang indefinitely (IV.1) | B |
-| Handle client disconnections (IV.1) | B |
-| Browser compatibility (IV.1) | C |
-| Accurate status codes (IV.1) | C |
-| GET, POST, DELETE (IV.1) | C |
-| Fully static website (IV.1) | C |
-| File upload (IV.1) | C |
-| Resilience under stress (IV.1) | B |
-| Never crash, even on OOM (II) | all |
-| Makefile, C++98, `-Wall -Wextra -Werror` (II) | all |
-| README (V) | all |
 

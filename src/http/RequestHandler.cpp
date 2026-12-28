@@ -191,7 +191,7 @@ size_t	RequestHandler::bodyLimit(const HttpRequest &request,
 	return (location->clientMaxBodySize);
 }
 
-// Steps 1 to 4 of routing (ARCHITECTURE.md section 5). Fills route and
+// Steps 1 to 4 of routing (docs/HTTP_MODULE.md). Fills route and
 // returns 0 when the request may go on to a method handler, otherwise the
 // status to answer: 400, 404, the location's return code, 405 or 403.
 int	RequestHandler::findRoute(const HttpRequest &request, const Client &client,

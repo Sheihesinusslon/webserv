@@ -31,7 +31,7 @@ itself (`common.Client`).
 | file | checks |
 |---|---|
 | `test_config.py` | arguments, `-t` / `-T`, every config in `tests/configs/` (valid, invalid, warn), error and warning messages |
-| `test_server.py` | bind, `SIGINT` -> 0, port conflict -> 1, wildcard + specific address on one port, keep-alive, `config/default.conf` (what the evaluator starts): GET files, 301 on a folder, custom 404, an upload fetched back and deleted |
+| `test_server.py` | bind, `SIGINT` -> 0, port conflict -> 1, wildcard + specific address on one port, keep-alive, `config/default.conf` (what the evaluator starts): its three ports, GET files, 301 on a folder, redirect, custom 404 and 405, an upload fetched back and deleted, 413 over 10 MB, the Python and PHP demos |
 | `test_http.py` | bad input (each gets its code, connection closed, server alive), error pages custom and default, `Allow`, redirect, virtual hosts by `Host`, body limits (413 before the body is sent), pipelining, byte-by-byte request, HTTP/1.0, forty clients at once with the fd count back afterwards |
 | `test_upload.py` | POST through a generated config with its own store: multipart and raw bodies stored intact, chunked, a taken name renamed, `../` dropped from a filename, 413 stores nothing; DELETE: 204, then 404, a folder 403, 405 keeps the file |
 | `test_cgi.py` | scripts in `tests/cgi/` and `tests/cgi_tester`: environment, bodies plain and chunked, 300 KB both ways, error codes, no child left; PHP when `/usr/bin/php-cgi` exists |
@@ -68,9 +68,9 @@ autoindex ones there when it lands: that is the config the evaluator will start.
 
 ## Not covered here
 
-- **408 and 504**: the clocks are 30 s in the binary; `tests/unit/loop.cpp` checks them
-  with shortened clocks (header deadline, a moving and a stalled body, a script that
-  keeps writing).
+- **408, 504 and the lingering close**: the clocks are 30 s in the binary;
+  `tests/unit/loop.cpp` checks them with shortened clocks (header deadline, a moving and
+  a stalled body, a script that keeps writing, a refused 2 MB body).
 - **Siege**, valgrind and long stress runs: the manual *Heavy* workflow, see below.
 - **The 42 tester** (`tests/tester`): run on its own, see below.
 
@@ -88,7 +88,7 @@ presses Enter through the tester's intro and prints its output. `tests/YoupiBana
 the tree the tester asks for. Use a normal build: the tester sends 100 MB bodies, and
 under the sanitizers that is very slow.
 
-Two answers follow the tester rather than nginx (ARCHITECTURE.md sections 4 and 6): a
+Two answers follow the tester rather than nginx ([HTTP_MODULE.md](HTTP_MODULE.md)): a
 folder without an index file is 404, not 403, and a `.bla` URL with no file behind it
 still runs `cgi_tester`.
 

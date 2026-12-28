@@ -1,9 +1,5 @@
 # Net module — sockets, connections, the event loop
 
-How the server listens, accepts clients, and moves bytes without ever blocking.
-Companion to [CONFIG_MODULE.md](CONFIG_MODULE.md); module boundaries are in
-[ARCHITECTURE.md](ARCHITECTURE.md).
-
 ---
 
 ## The classes
@@ -28,7 +24,8 @@ Companion to [CONFIG_MODULE.md](CONFIG_MODULE.md); module boundaries are in
   |                      +-- _in       bytes received, not parsed yet
   |                      +-- _out      bytes to send; _sent: how many already went
   |                      +-- _close, _readClosed     when to hang up
-  |                      +-- _lastActivity, _requestStart   the two clocks
+  |                      +-- _drain, _lingerStart    lingering close after a refused body
+  |                      +-- _lastActivity, _requestStart, _inBody   the clocks
   |                      +-- _cgi      the running script, if any (CgiProcess*)
   +-- _orphans      : vector<CgiProcess*>      answered scripts still to be reaped
   +-- _owners       : vector<PollOwner>        what each poll entry belongs to
@@ -80,7 +77,8 @@ listener and the reason, main exits 1. Sockets already opened are released.
   |       CGI pipe         write() or read() once; stdout at EOF -> answer
   |
   |  4. checkTimeouts      headers too slow or body stalled -> 408; silent too long ->
-  |                        close; script silent too long -> killed, 504; reap answered scripts
+  |                        close; script silent too long -> killed, 504; lingering
+  |                        too long -> close; reap answered scripts
   |
   v
   run() repeats this until a stop is requested
@@ -130,7 +128,30 @@ The key points:
 
 **When does a connection close?** When nothing is left to send, and either the last
 answer asked to close or the client has stopped sending (half-close). A client that
-half-closes still gets every answer it is owed first.
+half-closes still gets every answer it is owed first. After a refused body the close
+lingers, see below.
+
+### Lingering close
+
+A request refused before its body was read (413 from `Content-Length`, a bad chunk, a
+408 during an upload) cannot simply be answered and closed: the body still arriving
+sits unread, the kernel answers it with a reset, and the client often loses the error
+page with it. Before this, 198 of 200 raw 2 MB POSTs over the limit got
+`Connection reset by peer` instead of the 413.
+
+```
+  refused, and the request announced a body (Content-Length or Transfer-Encoding)
+        |   drainBeforeClose()
+        v
+  answer sent  ->  shutdown(SHUT_WR): FIN, the client sees the whole answer
+        |
+        v
+  keep reading, drop what arrives  ->  close on EOF, after 5 s of silence
+                                       (LINGER_TIMEOUT_SEC), or 30 s in all (LINGER_TIME_SEC)
+```
+
+This is nginx's `lingering_close`. Every other close stays immediate, so a client
+sending endless headers is still dropped at once.
 
 **CGI scripts.** The handler never starts a script: it returns a `CgiJob` (argv, env,
 working directory - plain data) and the loop runs it, so every pipe and pid is owned by
@@ -190,7 +211,7 @@ sent, at the latest at the CGI timeout.
 
 ---
 
-## Two clocks
+## Clocks
 
 | clock | starts | reset by new bytes? | when it runs out |
 |---|---|---|---|
@@ -198,7 +219,7 @@ sent, at the latest at the CGI timeout.
 | **request deadline** (30 s) | at the first byte of a request | **no** for the headers; **yes** once the body starts | answer **408**, then close |
 | **CGI clock** (30 s) | when a script starts | yes: any byte to its stdin or from its stdout | kill it, answer **504** |
 
-Why two: a client can send one byte every few seconds. Each byte resets the idle timer,
+Why a request deadline next to the idle timer: a client can send one byte every few seconds. Each byte resets the idle timer,
 so on its own that timer would keep the connection open forever. The deadline does not
 care about new header bytes: headers not complete after 30 s get 408.
 
@@ -285,7 +306,8 @@ What one client can make the server hold, and what happens when the process runs
 of fds.
 
 ```
-  request line, headers    parser: 8 KB each -> 414 / 431, then close
+  request line             parser: 8 KB -> 414, then close
+  headers                  parser: 8 KB for all lines together -> 431, then close
   body                     parser: client_max_body_size of the location -> 413
   _in                      at most one recv() (8 KB): see back-pressure below
                            MAX_INPUT_BUFFER is a backstop -> close
@@ -318,7 +340,8 @@ subject allows; never after `recv` / `send`.)
 - connect, disconnect, a request in pieces, six clients at once, stop
 - keep-alive, three pipelined requests answered in order, HTTP/1.0 with and without
   keep-alive
-- 400 and 413 close the connection
+- 400 and 413 close the connection; a 2 MB body refused with 413 still goes through
+  and the 413 arrives after it (lingering close)
 - a client sending one byte every 100 ms gets 408; a body that keeps moving past the
   deadline is answered, one that stops gets 408
 - a quiet keep-alive connection is closed without an answer
@@ -347,10 +370,5 @@ every byte arrives in order, over hundreds of writes.
 The clocks are shortened in tests so they run in seconds. The checks look at the
 transport (status line, `Content-Length`, open or closed), not at the page content.
 
-`tests/py/` runs the real binary (see [TESTING.md](TESTING.md)): keep-alive, broken
-requests closed with their code, pipelining, forty clients at once with the fd count
-back afterwards, `SIGINT` -> 0, ports released, port conflict -> 1, out of memory, out
-of fds (`RLIMIT_NOFILE` 16, twenty clients: no busy loop, answers again afterwards),
-and CGI end to end with real scripts (`tests/cgi/`) and
-`tests/cgi_tester`: GET, POST, chunked, 300 KB through both pipes, PHP next to Python
-when `php-cgi` is installed, no script or zombie left behind.
+`tests/py/` runs the same behaviour through the real binary: see
+[TESTING.md](TESTING.md).

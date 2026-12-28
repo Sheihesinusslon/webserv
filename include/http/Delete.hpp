@@ -5,7 +5,7 @@
 # include "http/Route.hpp"
 
 /*
-** DELETE on files. ARCHITECTURE.md section 6, "DELETE on files".
+** DELETE on files. docs/HTTP_MODULE.md, "DELETE".
 **
 **   "/uploads/a.txt"     a regular file              -> removed, 204
 **   "/uploads/missing"   nothing there               -> 404

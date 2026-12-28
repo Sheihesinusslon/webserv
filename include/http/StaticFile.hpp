@@ -7,7 +7,7 @@
 # include "http/Route.hpp"
 
 /*
-** GET on files (issue #11). ARCHITECTURE.md section 6, "GET".
+** GET on files. docs/HTTP_MODULE.md, "GET".
 **
 **   "/style.css"      a file                 -> 200, Content-Type text/css
 **   "/gallery"        a directory, no slash  -> 301, Location: /gallery/

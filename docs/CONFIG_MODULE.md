@@ -1,6 +1,4 @@
-# Config module — tokenizing & parsing
-
-How `config/default.conf` becomes a `Config` object tree.
+# Config module — tokenizing, parsing, matching
 
 ---
 
@@ -76,7 +74,7 @@ Only `Config` survives.
 |---|---|---|
 | `Config` | all servers + unique listeners | `matchServer(listener, host)` |
 | `ServerConfig` | one `server { }` block | `matchLocation(path)`, `errorPage(code)` |
-| `LocationConfig` | one `location { }` block | `isMethodAllowed()`, `cgiInterpreter()` |
+| `LocationConfig` | one `location { }` block | `isMethodAllowed()`, `cgiInterpreter()`, `resolvePath(uri)` |
 | `Listener` | one `host:port` | `key()` -> `"0.0.0.0:8081"` |
 
 `matchServer()` and `matchLocation()` return pointers **into** `Config`; `NULL` = no match.
@@ -96,9 +94,10 @@ bracketed `IP-literal`: `[::1]`, the IPv4-mapped `[::ffff:192.0.2.1]`, or a zone
 `[fe80::1%eth0]` (RFC 6874). Sub-delims that RFC 3986 permits in a `reg-name` (`$`,
 `!`, …) are rejected: a `listen` host must be resolvable, not merely URI-legal.
 
-At load, `resolveListens()` replaces each host with its numeric address: `localhost` -> `127.0.0.1`, `[0::1]` -> `[::1]`. A host that does not resolve
-(`listen my_host.local:8500;` with no DNS or `/etc/hosts` entry) is now rejected by a test run `-t`
-with `host not found`.
+At load, `resolveListens()` replaces each host with its numeric address: `localhost` ->
+`127.0.0.1`, `[0::1]` -> `[::1]`. A host that does not resolve (`listen my_host.local:8500;`
+with no DNS or `/etc/hosts` entry) is a config error, `host not found in listen ...`,
+for a normal start as well as for `-t`.
 
 ### Wildcard and specific address on one port
 
@@ -139,14 +138,18 @@ colon *after* the closing `]` separates the port (`[::1]:8081` -> `[::1]`, `[::1
 whole). This is the `IP-literal` host form of RFC 3986 section 3.2.2.
 
 Step 1 plus step 2 is **virtual hosting** — several sites on one socket, told apart
-only by `Host`:
+only by `Host`. With two blocks on `listen 8081`, one named `webserv.test`, the other
+`second.test`:
 
 ```
-  0.0.0.0:8081  +--> Host: webserv.test  -> server[0]   www/site
-                +--> Host: second.test   -> server[1]   www/second
+  0.0.0.0:8081  +--> Host: webserv.test  -> server[0]
+                +--> Host: second.test   -> server[1]
                 +--> Host: anything else -> the nameless block if there is one,
                                             otherwise server[0] (first declared)
 ```
+
+`tests/configs/valid/http.conf` does this on port 8950 (`test_http.py`). In
+`config/default.conf` the two servers listen on different ports.
 
 ### Which location — `matchLocation(path)`
 
@@ -179,10 +182,6 @@ Worked example. A server declaring four locations:
 | `/a/bc` | `/a` | `/a/b` is rejected by the boundary rule |
 | `/nope` | `/` | nothing more specific fits, so the catch-all takes it |
 
-The boundary rule, up close — the character right after the prefix must be `/`
-or nothing at all:
-
-
 If this server had no `location /`, the rows above that fall back to `/` would return
 `NULL` instead — meaning no location matched at all.
 
@@ -201,6 +200,8 @@ subject's example.
 
 Steps: strip the prefix, join with `root`, resolve `.` `..` and `//` lexically, then
 check the result is still inside `root`. Escapes return `""` -> caller answers **403**.
+No disk access: whether the file exists is the method handler's business
+(HTTP_MODULE.md).
 
 ```
   /kapouet/a/../b        -> /tmp/www/b          stays inside
