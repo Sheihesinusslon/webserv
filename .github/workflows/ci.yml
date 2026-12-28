@@ -9,8 +9,8 @@ env:
   # -fno-sanitize-recover turns UBSan findings into aborts; by default UBSan
   # prints a diagnostic and lets the program continue with exit status 0.
   SAN_FLAGS: "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
-  # tests/run_tests.sh redirects program output to /dev/null, so sanitizer
-  # reports must go to files instead of stderr or they would be swallowed.
+  # The test suite captures program output, so sanitizer reports must go
+  # to files instead of stderr or they would be swallowed.
   SAN_LOG_DIR: /tmp/sanitizer
   ASAN_OPTIONS: "detect_leaks=1:log_path=/tmp/sanitizer/report"
   UBSAN_OPTIONS: "print_stacktrace=1"
@@ -42,10 +42,10 @@ jobs:
       - name: Run tests
         run: |
           set -euo pipefail
-          # run_tests.sh compiles tests/unit/*.cpp itself; hand it the same
+          # run_tests.py compiles tests/unit/*.cpp itself; hand it the same
           # instrumentation so the unit binaries are sanitized too.
           export UNIT_CXXFLAGS="$WARN_FLAGS $SAN_FLAGS"
-          bash tests/run_tests.sh
+          python3 tests/run_tests.py
 
       - name: Check for sanitizer reports
         if: always()

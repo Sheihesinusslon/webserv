@@ -358,7 +358,10 @@ void	EventLoop::serveRequest(Connection &connection)
 	{
 		request.setMaxBodySize(_handler.bodyLimit(request, connection.client()));
 		state = request.feed(NULL, 0);
+		connection.bodyProgress();		// the headers met their deadline
 	}
+	else if (connection.inBody())
+		connection.bodyProgress();
 	if (state == HttpRequest::Incomplete)
 		return ;
 	result = _handler.handle(request, connection.client());
@@ -479,7 +482,7 @@ void	EventLoop::reapOrphans()
 	while (i < _orphans.size())
 	{
 		if (_orphans[i]->reap() == CgiProcess::Running
-			&& !_orphans[i]->runningLongerThan(_cgiTimeout))
+			&& !_orphans[i]->stalledLongerThan(_cgiTimeout))
 		{
 			i++;
 			continue ;
@@ -544,16 +547,17 @@ void	EventLoop::checkTimeouts()
 	}
 }
 
-// Two clocks. A request not received in full within the deadline is answered
-// 408 and the connection closes once that is sent - this also catches a client
-// trickling one byte at a time, which keeps the idle timer fresh. A connection
+// Two clocks. Headers not received in full within the deadline, or a body that
+// stops moving for that long, are answered 408 and the connection closes once
+// that is sent - this also catches a client trickling header bytes one at a
+// time, which keeps the idle timer fresh. A connection
 // silent for longer than the idle timeout, with no request in progress (between
 // keep-alive requests, or a stalled reader), is closed without an answer.
 void	EventLoop::checkTimeout(Connection &connection)
 {
 	if (connection.cgi() != NULL)
 	{
-		if (connection.cgi()->runningLongerThan(_cgiTimeout))
+		if (connection.cgi()->stalledLongerThan(_cgiTimeout))
 			endCgi(connection, CgiTimedOut);
 		return ;
 	}

@@ -6,7 +6,7 @@
 /*
 ** Splits a request target into path and query, then cleans the path:
 ** percent-decodes it, resolves "." and "..", and merges repeated slashes.
-** Must run before any location matching (ARCHITECTURE.md section 6).
+** Must run before any location matching (docs/HTTP_MODULE.md, "Routing rules").
 **
 **   "/a/../b%20c/?x=1"  ->  path "/b c/", query "x=1"
 **
@@ -17,5 +17,13 @@
 */
 bool	normalizeTarget(const std::string &target, std::string &path,
 			std::string &query);
+
+/*
+** The way back, for a Location header: percent-encodes every byte that may
+** not appear in a URL path as is (RFC 3986 section 3.3). "/" stays.
+**
+**   "/my photos/"  ->  "/my%20photos/"
+*/
+std::string	encodePath(const std::string &path);
 
 #endif

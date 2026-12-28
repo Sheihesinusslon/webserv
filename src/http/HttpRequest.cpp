@@ -119,16 +119,33 @@ HttpRequest::State	HttpRequest::feed(const char *data, size_t n)
 	return (_state);
 }
 
+// RFC 9112 section 2.2: lines end with CRLF, and a bare LF is accepted too, as
+// nginx does (nc sends one). Returns the line's length without its ending, or
+// npos while no LF has arrived; next is where the following line starts.
+static size_t	findLineEnd(const std::string &buf, size_t &next)
+{
+	size_t	lf = buf.find('\n');
+
+	if (lf == std::string::npos)
+		return (std::string::npos);
+	next = lf + 1;
+	if (lf > 0 && buf[lf - 1] == '\r')
+		return (lf - 1);
+	return (lf);
+}
+
 bool	HttpRequest::parseRequestLine()
 {
-	// RFC 9112 section 2.2: a server expecting a request line SHOULD ignore
-	// at least one empty line (CRLF) before it. Some clients send an extra
-	// CRLF after a previous POST body, so without this the next request on
-	// the same connection would be refused with 400.
-	while (_buf.compare(0, 2, "\r\n") == 0)
-		_buf.erase(0, 2);
+	size_t	next;
 
-	size_t	end = _buf.find("\r\n");
+	// RFC 9112 section 2.2: a server expecting a request line SHOULD ignore
+	// at least one empty line before it. Some clients send an extra CRLF
+	// after a previous POST body, so without this the next request on the
+	// same connection would be refused with 400.
+	while (findLineEnd(_buf, next) == 0)
+		_buf.erase(0, next);
+
+	size_t	end = findLineEnd(_buf, next);
 	if (end == std::string::npos)
 	{
 		if (_buf.size() > MAX_REQUEST_LINE)
@@ -138,7 +155,7 @@ bool	HttpRequest::parseRequestLine()
 	if (end > MAX_REQUEST_LINE)
 		return (fail(414));
 	std::string	line = _buf.substr(0, end);
-	_buf.erase(0, end + 2);
+	_buf.erase(0, next);
 
 	// exactly: METHOD SP TARGET SP VERSION
 	size_t	sp1 = line.find(' ');
@@ -163,18 +180,19 @@ bool	HttpRequest::parseRequestLine()
 
 bool	HttpRequest::parseHeaderLine()
 {
-	size_t	end = _buf.find("\r\n");
+	size_t	next;
+	size_t	end = findLineEnd(_buf, next);
 	if (end == std::string::npos)
 	{
 		if (_headerBytes + _buf.size() > MAX_HEADER_SIZE)
 			return (fail(431));
 		return (false);
 	}
-	_headerBytes += end + 2;
+	_headerBytes += next;
 	if (_headerBytes > MAX_HEADER_SIZE)
 		return (fail(431));
 	std::string	line = _buf.substr(0, end);
-	_buf.erase(0, end + 2);
+	_buf.erase(0, next);
 	if (line.empty())
 		return (finishHeaders());	// blank line: end of the headers
 	return (storeHeader(line));
@@ -284,7 +302,8 @@ bool	HttpRequest::readFixedBody()
 
 bool	HttpRequest::readChunkSize()
 {
-	size_t	end = _buf.find("\r\n");
+	size_t	next;
+	size_t	end = findLineEnd(_buf, next);
 	if (end == std::string::npos)
 	{
 		if (_buf.size() > MAX_CHUNK_LINE)
@@ -292,7 +311,7 @@ bool	HttpRequest::readChunkSize()
 		return (false);
 	}
 	std::string	line = _buf.substr(0, end);
-	_buf.erase(0, end + 2);
+	_buf.erase(0, next);
 	if (line.find(';') != std::string::npos)
 		line.erase(line.find(';'));		// chunk extensions are ignored
 	if (line.empty())
@@ -332,11 +351,13 @@ bool	HttpRequest::readChunkData()
 
 bool	HttpRequest::readChunkDataEnd()
 {
-	if (_buf.size() < 2)
-		return (false);
-	if (_buf.compare(0, 2, "\r\n") != 0)
-		return (fail(400));
-	_buf.erase(0, 2);
+	size_t	next;
+	size_t	end = findLineEnd(_buf, next);
+	if (end == std::string::npos)
+		return ((_buf.empty() || _buf == "\r") ? false : fail(400));
+	if (end != 0)
+		return (fail(400));			// more data than the chunk size said
+	_buf.erase(0, next);
 	_step = ChunkSize;
 	return (true);
 }
@@ -344,17 +365,18 @@ bool	HttpRequest::readChunkDataEnd()
 // After the last chunk: optional trailer lines, then a blank line. Trailers are discarded.
 bool	HttpRequest::skipTrailers()
 {
-	size_t	end = _buf.find("\r\n");
+	size_t	next;
+	size_t	end = findLineEnd(_buf, next);
 	if (end == std::string::npos)
 	{
 		if (_headerBytes + _buf.size() > MAX_HEADER_SIZE)
 			return (fail(431));
 		return (false);
 	}
-	_headerBytes += end + 2;
+	_headerBytes += next;
 	if (_headerBytes > MAX_HEADER_SIZE)
 		return (fail(431));
-	_buf.erase(0, end + 2);
+	_buf.erase(0, next);
 	if (end == 0)
 		return (complete());
 	return (true);

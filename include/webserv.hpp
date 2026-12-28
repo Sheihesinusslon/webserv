@@ -30,9 +30,9 @@
 
 # define POLL_INTERVAL_MS 1000
 # define CLIENT_TIMEOUT_SEC 60
-# define REQUEST_TIMEOUT_SEC 30	/* request not received in full -> 408 */
+# define REQUEST_TIMEOUT_SEC 30	/* headers not in by then, or body silent that long -> 408 */
 # define RECV_CHUNK_SIZE 8192
-# define CGI_TIMEOUT_SEC 30	/* script still running -> killed, 504 */
+# define CGI_TIMEOUT_SEC 30	/* script silent that long (no byte in or out) -> killed, 504 */
 # define CGI_CHUNK_SIZE 65536	/* bytes per read from a script's stdout (a pipe holds 64 KB) */
 # define LINGER_TIMEOUT_SEC 5	/* lingering close: quiet this long -> close */
 # define LINGER_TIME_SEC 30		/* lingering close: at most this long */

@@ -1,250 +1,215 @@
-# Config module — tokenizing & parsing
+# Config module — parsing, checking, matching
 
-How `config/default.conf` becomes a `Config` object tree.
+Turns the config file into a read-only model, then answers three questions for every
+request: which server, which location, which file. No socket, no HTTP.
 
 ---
 
-## Flow
+## The grammar
+
+`config/default.conf` is the reference; every directive appears there. Shortened:
+
+```
+server {
+    listen        127.0.0.1:8080;      host:port, a bare port, or a bare host (port 80)
+    server_name   webserv.test;
+    root          www/site;
+    index         index.html;
+    autoindex     off;
+    client_max_body_size 1048576;      bytes
+    error_page    404 www/errors/404.html;
+
+    location /uploads {
+        allow_methods  GET POST DELETE;
+        root           www/uploads;
+        upload_store   www/uploads;
+        autoindex      on;
+    }
+    location /cgi-bin { cgi_ext .py /usr/bin/python3; cgi_ext .php /usr/bin/php-cgi; }
+    location /old-site { return 301 /; }
+}
+```
+
+A location may also set `root`, `index`, `autoindex` and `client_max_body_size`; what it
+does not set, it **inherits** from its server (each field remembers whether it was set).
+
+Decisions:
+
+- **Body sizes are plain bytes**: no `1m` / `10M` suffixes.
+- **`upload_store` present means uploads are allowed**: there is no separate switch.
+- **`error_page` takes one code per line.**
+- **`return` only redirects**: 301, 302, 303, 307 or 308, then the `Location`. nginx
+  also allows `return 200 text`; the subject asks only for redirection.
+- **A `cgi_ext` interpreter is an absolute path.** The script runs in its own folder,
+  so a relative interpreter would be looked up from there, and there is no `getcwd`.
+
+A config that breaks a rule is refused with its file and line:
+`webserv: broken.conf: line 3: unknown directive 'autoindeks' in server block`, exit 1.
+
+---
+
+## Loading
 
 ```
   config/default.conf
-          |
-          v
-  +-------------------+
-  | ConfigTokenizer   |  readFile() -> scan()
-  +-------------------+
-          |
-          v
+        |  ConfigTokenizer   read the file, split into words and { } ;
+        v
    vector<Token>
-          |
-          v
-  +-------------------+
-  | ConfigParser      |  parseServer() -> parseLocation()
-  +-------------------+
-          |
-          v
+        |  ConfigParser      server { } and location { } blocks
+        v
    vector<ServerConfig>
-          |
-          v
-  +-------------------+
-  | Config            |  normalizeNames() -> resolveListens()
-  |                   |  -> validate() -> inherit() -> collectListeners()
-  |                   |  -> checkPaths()
-  +-------------------+
-          |
-          v
-   Config, read-only for the rest of the process
+        |  Config            normalizeNames, resolveListens, validate, inherit,
+        v                    collectListeners, checkPaths
+   Config: read-only until the process ends
 ```
 
-Any step can fail: it sets `error()` and `main` exits 1. Nothing throws.
-The exception is `checkPaths()`: it never fails, it only adds to `warnings()`
-(see *Paths on disk* below).
+Every step sets `error()` on failure instead of throwing; `main` prints it and exits 1.
+Only `checkPaths()` never fails: it adds warnings (*Paths on disk*). The tokenizer and
+parser are temporaries of `load()`; only `Config` remains.
 
-The tokenizer and parser are **stack temporaries** — they die when `load()` returns.
-Only `Config` survives.
-
----
-
-## Relationships
+What `default.conf` becomes:
 
 ```
   Config
-  |
-  +-- _servers : vector<ServerConfig>            1..n
-  |        |
-  |        +-- listens    : vector<Listener>     1..n
-  |        +-- locations  : vector<LocationConfig>  0..n
-  |
-  +-- _listeners : vector<Listener>              sockets to open: unique, wildcard-collapsed
-```
-
-`default.conf` produces:
-
-```
-  Config
-  |
-  +-- server[0]  listens: 127.0.0.1:8080, 0.0.0.0:8081
-  |              locations: /  /assets  /kapouet  /uploads  /cgi-bin  /old-site
-  |
-  +-- server[1]  listens: 0.0.0.0:8082
-  |              locations: /  /api
-  |
-  +-- _listeners: 127.0.0.1:8080  0.0.0.0:8081  0.0.0.0:8082
+  +-- server[0]  listens 127.0.0.1:8080, 0.0.0.0:8081
+  |              locations /  /assets  /kapouet  /uploads  /cgi-bin  /old-site
+  +-- server[1]  listens 0.0.0.0:8082
+  |              locations /  /api
+  +-- listeners  127.0.0.1:8080  0.0.0.0:8081  0.0.0.0:8082     the sockets B opens
 ```
 
 | class | holds | answers |
 |---|---|---|
-| `Config` | all servers + unique listeners | `matchServer(listener, host)` |
-| `ServerConfig` | one `server { }` block | `matchLocation(path)`, `errorPage(code)` |
-| `LocationConfig` | one `location { }` block | `isMethodAllowed()`, `cgiInterpreter()` |
-| `Listener` | one `host:port` | `key()` -> `"0.0.0.0:8081"` |
+| `Config` | every server, the unique listeners | `matchServer(listener, host)` |
+| `ServerConfig` | one `server { }` | `matchLocation(path)`, `errorPage(code)` |
+| `LocationConfig` | one `location { }` | `isMethodAllowed()`, `cgiInterpreter()`, `resolvePath(uri)` |
+| `Listener` | one `host:port` | `key()`: `"0.0.0.0:8081"` |
 
-`matchServer()` and `matchLocation()` return pointers **into** `Config`; `NULL` = no match.
-Valid as long as `Config` is alive.
-
----
-
-## `listen` values
-
-Three forms, as in nginx: `host:port`, bare `port` (host defaults to `0.0.0.0`), and
-bare `host` (port defaults to `80`). A colon-less value is a port when it is all
-digits, otherwise a host.
-
-The host is validated against the `host` rule of RFC 3986 section 3.2.2 — a `reg-name`
-or IPv4 literal (letters, digits and the unreserved marks `.` `-` `_` `~`), or a
-bracketed `IP-literal`: `[::1]`, the IPv4-mapped `[::ffff:192.0.2.1]`, or a zone id
-`[fe80::1%eth0]` (RFC 6874). Sub-delims that RFC 3986 permits in a `reg-name` (`$`,
-`!`, …) are rejected: a `listen` host must be resolvable, not merely URI-legal.
-
-At load, `resolveListens()` replaces each host with its numeric address: `localhost` -> `127.0.0.1`, `[0::1]` -> `[::1]`. A host that does not resolve
-(`listen my_host.local:8500;` with no DNS or `/etc/hosts` entry) is now rejected by a test run `-t`
-with `host not found`.
-
-### Wildcard and specific address on one port
-
-```
-  listen 8090;             -> 0.0.0.0:8090    socket
-  listen 127.0.0.1:8090;   -> 127.0.0.1:8090  no socket: covered by the wildcard
-```
-
-Linux refuses to bind both, so `collectListeners()` opens only the wildcard of each port
-and family (`0.0.0.0` and `[::]` are separate). The specific `listen` still decides
-routing, see `matchServer` step 1.
+The match functions return pointers into `Config`, `NULL` for no match.
 
 ---
 
-## Matching rules
+## `listen`
 
-### Which server — `matchServer(listener, hostHeader)`
+A value without a colon is a port when it is all digits, otherwise a host. The host must
+be a name or address as RFC 3986 section 3.2.2 defines it, IPv6 in brackets (`[::1]`,
+`[fe80::1%eth0]`). At load it is resolved to its numeric address (`localhost` ->
+`127.0.0.1`); a host that does not resolve is a config error.
 
-```
-  1. keep only servers that listen on the connection's local host:port
-     if none -> keep the servers on the wildcard of that port instead
-  2. of those, the first whose server_name equals the Host header
-  3. no name match -> the one WITHOUT a server_name on that listener (the default)
-  4. no nameless one either -> the FIRST declared for that listener
-  5. nothing listens there -> NULL
-```
+**Wildcard and specific address on one port.** Linux refuses to bind `0.0.0.0:8090`
+and `127.0.0.1:8090` together, so only the wildcard gets a socket. The specific
+`listen` still decides which server answers (step 1 below).
 
-Because step 2 relies on the name, `load()` rejects two server blocks that share a
-listener and cannot be told apart: same `server_name`, or neither having one. A named
-block and a nameless default may share a listener - that is ordinary virtual hosting.
+---
 
-The `Host` header is normalised first: `"Second.Test:8081"` -> strip `:port` ->
-lowercase -> `"second.test"`. `server_name` values are lowercased at load time, so the
-comparison is a plain `==`. Host names are case-insensitive (RFC 9110); paths are not.
-
-Stripping the port is bracket-aware: an IPv6 literal carries its own colons, so only a
-colon *after* the closing `]` separates the port (`[::1]:8081` -> `[::1]`, `[::1]` kept
-whole). This is the `IP-literal` host form of RFC 3986 section 3.2.2.
-
-Step 1 plus step 2 is **virtual hosting** — several sites on one socket, told apart
-only by `Host`:
+## Which server: `matchServer(local, host)`
 
 ```
-  0.0.0.0:8081  +--> Host: webserv.test  -> server[0]   www/site
-                +--> Host: second.test   -> server[1]   www/second
-                +--> Host: anything else -> the nameless block if there is one,
-                                            otherwise server[0] (first declared)
+  1. the servers that listen on the address the client reached
+     none -> the servers on the wildcard of that port
+  2. among them, the one whose server_name equals Host
+  3. no name matches -> the one without a server_name: the default
+  4. none without a name -> the first declared
 ```
 
-### Which location — `matchLocation(path)`
+**Comparing names.** The `Host` header loses its port before the comparison
+(`webserv.test:8080` → `webserv.test`; in `[::1]:8080` only what follows `]` is a port).
+Both sides are lowercased, so `Host: WebServ.Test` finds `server_name webserv.test`.
+Host names ignore case; URL paths do not.
+
+**Refused at load.** Two servers on the same address:port that step 2 or 3 could not
+tell apart are a config error: the same `server_name` twice, or two servers without a
+name. A named server and a nameless one may share an address:port. That is virtual
+hosting: one socket, several sites, chosen by `Host` (`tests/configs/valid/http.conf`,
+port 8950).
+
+**Difference from nginx: the default server.** When no name matches, nginx answers
+with the first server declared on that address:port, unless one is marked
+`listen ... default_server`. We have no `default_server`: the server without a
+`server_name` is the default, wherever it stands in the file. Example:
 
 ```
-  longest matching prefix wins; order in the file is irrelevant
+server { listen 8080; server_name a.test; }
+server { listen 8080; }                     # no name
 ```
 
-Two refinements:
+With `Host: other.test`, nginx answers with `a.test` (declared first); webserv answers
+with the second server (nameless). Step 4 matches nginx only when every server has a
+name.
 
-- **The prefix must end on a boundary.** `/assetsfoo` does *not* match `location /assets`
-  — the match has to end at a `/` or at end-of-string. (nginx uses a pure string prefix
-  and would match it; we deliberately don't.)
-- **Trailing slashes are stripped at load.** `location /trailing/` is stored as
-  `/trailing`, so both spellings behave the same.
+---
 
-Worked example. A server declaring four locations:
+## Which location: `matchLocation(path)`
 
-```
-  location /          location /a          location /a/b          location /assets
-```
+The **longest matching prefix** wins; order in the file does not matter.
 
-| request path | matches | why |
-|---|---|---|
-| `/` | `/` | only `/` is a prefix |
-| `/index.html` | `/` | no other location is a prefix |
-| `/assets/x.png` | `/assets` | both `/` and `/assets` fit; `/assets` is longer |
-| `/assetsfoo` | `/` | `/assets` is rejected by the boundary rule |
-| `/a/b/c/d` | `/a/b` | `/`, `/a` and `/a/b` all fit; longest wins |
-| `/a/x` | `/a` | `/a/b` is not a prefix of `/a/x` |
-| `/a/bc` | `/a` | `/a/b` is rejected by the boundary rule |
-| `/nope` | `/` | nothing more specific fits, so the catch-all takes it |
+- **The prefix must end on a boundary**: at a `/` or at the end of the path. nginx
+  uses a pure string prefix and would match `/assetsfoo` with `location /assets`.
+- **A trailing `/` is dropped at load**: `location /trailing/` is `/trailing`.
+- The path is cleaned before (HTTP_MODULE.md, *Routing rules*), so
+  `/uploads/../../etc` cannot borrow `/uploads`' rules.
 
-The boundary rule, up close — the character right after the prefix must be `/`
-or nothing at all:
+| locations `/`  `/a`  `/a/b`  `/assets` | matches |
+|---|---|
+| `/assets/x.png` | `/assets`: longer than `/` |
+| `/assetsfoo` | `/`: `/assets` does not end on a boundary |
+| `/a/b/c` | `/a/b`: longest |
+| `/a/bc` | `/a`: `/a/b` does not end on a boundary |
 
+Without a `location /`, a path that fits nothing gets `NULL`, answered 404.
 
-If this server had no `location /`, the rows above that fall back to `/` would return
-`NULL` instead — meaning no location matched at all.
+---
 
-### URL to file — `LocationConfig::resolvePath(uri)`
+## Which file: `resolvePath(uri)`
 
-The location prefix is **stripped** and replaced by `root` — alias semantics, per the
-subject's example.
+The location prefix is **stripped** and replaced by `root`, as in the subject's example
+(nginx's `alias`, not its `root`):
 
 ```
-  uri            /kapouet/pouic/toto/pouet
-  location.path  /kapouet                    <- strip
-  location.root  /tmp/www                    <- prepend
-                 -------------------------------------------
-  result         /tmp/www/pouic/toto/pouet
+  /kapouet/pouic/toto/pouet   location /kapouet, root /tmp/www   ->  /tmp/www/pouic/toto/pouet
+  /kapouet/a/../b                                                ->  /tmp/www/b
+  /kapouet/../../etc                                             ->  ""   escapes: 403
 ```
 
-Steps: strip the prefix, join with `root`, resolve `.` `..` and `//` lexically, then
-check the result is still inside `root`. Escapes return `""` -> caller answers **403**.
+The result is checked to stay inside `root`. No disk access: whether the file exists
+is the method handler's business.
 
-```
-  /kapouet/a/../b        -> /tmp/www/b          stays inside
-  /kapouet/../../etc     -> ""                  escapes -> 403
-  /kapouet//./x          -> /tmp/www/x          collapsed
-  /kapouet               -> /tmp/www            exact match
-```
-
-> **Consequence worth knowing:** the prefix always disappears. `location /assets` with
-> an inherited `root www/site` maps `/assets/logo.png` to `www/site/logo.png`, *not*
-> `www/site/assets/logo.png`. To serve a matching folder, set the root explicitly:
-> `location /assets { root www/site/assets; }`.
+So the prefix always disappears: `location /assets` with the server's `root www/site`
+maps `/assets/logo.svg` to `www/site/logo.svg`, not `www/site/assets/logo.svg`.
 
 ---
 
 ## Paths on disk
 
-At the end of `load()`, `checkPaths()` checks that the paths the config names exist.
-A problem is a **warning**: `load()` still succeeds, and `main` prints each entry of
-`warnings()` on stderr, for a normal run as well as for `-t` and `-T`.
+At the end of `load()`, `checkPaths()` checks the paths the config names. A problem is
+a **warning** on stderr, for a normal start as well as for `-t` and `-T`:
 
-| directive | must be | checked with |
-|---|---|---|
-| `root` (server, and a location that sets its own) | a directory, readable | `stat`, `access(R_OK \| X_OK)` |
-| `upload_store` | a directory, writable | `stat`, `access(W_OK \| X_OK)` |
-| `error_page` | a regular file, readable | `stat`, `access(R_OK)` |
-| `cgi_ext` interpreter | a regular file, executable | `stat`, `access(X_OK)` |
+| directive | must be |
+|---|---|
+| `root` | a readable directory |
+| `upload_store` | a writable directory |
+| `error_page` | a readable regular file |
+| `cgi_ext` interpreter | an executable regular file |
 
 ```
 webserv: warning: config/default.conf: server webserv.test, location /kapouet: root '/tmp/www' not found
-webserv: warning: config/default.conf: server webserv.test: error_page 404 'www/errors/404.html' not found
 ```
 
-A server is named by its first `server_name`, or by its first listener when it has
-none (`server 0.0.0.0:8601`). A location that inherits its `root` is not reported
-again: the server's warning already covers it. Relative paths are checked against the
-directory `webserv` is started from.
+A warning, not an error, as in nginx: a file can disappear after startup anyway, so the
+handlers cope at request time (missing root: 404; missing `error_page`: the built-in
+page; missing interpreter: only that CGI request fails). And the server still starts
+where `php-cgi` is not installed.
 
-**Why a warning and not an error.** nginx does the same: `nginx -t` accepts a missing
-`root` or `error_page` and the problem only shows when a request arrives. The handlers
-must cope with a missing path at request time anyway, because a file can disappear
-after startup: a missing root gives 404, a missing `error_page` falls back to the
-built-in page (`ErrorPage.cpp` already does), and a missing interpreter fails only
-that CGI request. Rejecting the config would also stop
-the server from starting over one optional path, such as `php-cgi` not being installed
-on the evaluation machine.
+---
 
+## Testing
+
+| file | checks |
+|---|---|
+| `tests/unit/config.cpp` | the tokenizer, the `listen` forms, inheritance from server to location, directives stored, the nameless default, path warnings |
+| `tests/unit/matching.cpp` | `matchServer` (virtual hosting, `Host` forms, the default); which listeners get a socket when a wildcard and a specific address overlap; `matchLocation` (longest prefix, the `/` boundary) |
+| `tests/unit/paths.cpp` | `resolvePath`: URL to file path, slashes and dots, nothing escapes the root |
+| `tests/unit/listener.cpp` | address spellings (IPv4, IPv6, `localhost`), wildcards, the address a socket reports |
+
+The same through the real binary: `tests/py/test_config.py` runs `-t` / `-T` on every
+config in `tests/configs/` (valid, invalid, warn), see [TESTING.md](TESTING.md).

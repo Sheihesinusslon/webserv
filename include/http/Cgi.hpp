@@ -11,7 +11,7 @@
 /*
 ** CGI in the HTTP module: which script a request runs, the job the loop executes,
 ** and the response built from the script's output. Pure: no fd, no process.
-** Contract with the loop: docs/ARCHITECTURE.md section 4.
+** Contract with the loop: docs/ARCHITECTURE.md, "Contracts".
 */
 
 // What routing knows about a CGI request: the only input from routing.

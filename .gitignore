@@ -13,3 +13,5 @@ webserv_bonus
 
 www/uploads/*
 !www/uploads/.gitkeep
+
+__pycache__/

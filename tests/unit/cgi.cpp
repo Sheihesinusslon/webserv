@@ -305,6 +305,19 @@ static HandlerResult	handle(const RequestHandler &handler, const std::string &li
 	return (handler.handle(request, c));
 }
 
+// finishCgi() for a script of cgi.test that ran and wrote output.
+static HandlerResult	finishCgiTest(const RequestHandler &handler,
+							const std::string &line, const std::string &output)
+{
+	HttpRequest	request;
+	Client		c;
+
+	c.local = Listener("127.0.0.1", 8930);
+	c.peer = Listener("127.0.0.1", 40000);
+	feed(request, line + " HTTP/1.1\r\nHost: cgi.test\r\n\r\n");
+	return (handler.finishCgi(request, c, output, CgiExited));
+}
+
 static void	testHandle(const RequestHandler &handler)
 {
 	HandlerResult	result;
@@ -331,8 +344,18 @@ static void	testHandle(const RequestHandler &handler)
 	check("path cleaned first", result.kind == HandlerResult::CgiPending
 		&& env(result.cgi, "SCRIPT_NAME") == "/cgi-bin/echo.py");
 	result = handle(handler, "GET /cgi-bin/missing.py");
-	check("missing script: 404", result.kind == HandlerResult::Respond
-		&& startsWith(result.response, "HTTP/1.1 404 "));
+	check("missing script: the interpreter still runs (cgi_tester answers any .bla)",
+		result.kind == HandlerResult::CgiPending
+		&& env(result.cgi, "SCRIPT_FILENAME") == "missing.py");
+	result = finishCgiTest(handler, "GET /cgi-bin/missing.py", "");
+	check("missing script, no valid answer: 404",
+		startsWith(result.response, "HTTP/1.1 404 "));
+	result = finishCgiTest(handler, "GET /cgi-bin/missing.py", "Status: 200\n\nok");
+	check("missing script, valid answer: served",
+		startsWith(result.response, "HTTP/1.1 200 "));
+	result = finishCgiTest(handler, "GET /cgi-bin/bad.py", "");
+	check("existing script, no valid answer: 502",
+		startsWith(result.response, "HTTP/1.1 502 "));
 	result = handle(handler, "GET /cgi-bin/dir.py/x");
 	check("a directory is not a script: 403",
 		startsWith(result.response, "HTTP/1.1 403 "));

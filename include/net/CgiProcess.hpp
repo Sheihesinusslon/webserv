@@ -50,7 +50,9 @@ public:
 	std::string		&outputData();
 
 	State			reap();		// waitpid without blocking
-	bool			runningLongerThan(int seconds) const;
+	// No byte written to stdin nor read from stdout for that long (nginx:
+	// fastcgi_read/send_timeout): a script moving 100 MB is never cut off.
+	bool			stalledLongerThan(int seconds) const;
 
 private:
 	CgiProcess(const CgiProcess &other);
@@ -68,7 +70,7 @@ private:
 	int				_output;
 	std::size_t		_written;
 	std::string		_out;
-	std::time_t		_start;
+	std::time_t		_lastProgress;	// start, then each byte moved
 };
 
 #endif

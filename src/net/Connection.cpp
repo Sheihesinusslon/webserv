@@ -14,6 +14,7 @@ Connection::Connection(int fd, const Client &client)
 	  _readClosed(false),
 	  _lastActivity(std::time(NULL)),
 	  _requestStart(0),
+	  _inBody(false),
 	  _lingerStart(0),
 	  _cgi(NULL)
 {
@@ -136,9 +137,23 @@ void	Connection::beginRequest()
 		_requestStart = std::time(NULL);
 }
 
+// Body bytes arrived: restart the clock (nginx: client_body_timeout). A large
+// upload that keeps moving is never cut off; one that stalls still gets 408.
+void	Connection::bodyProgress()
+{
+	_requestStart = std::time(NULL);
+	_inBody = true;
+}
+
+bool	Connection::inBody() const
+{
+	return (_inBody);
+}
+
 void	Connection::endRequest()
 {
 	_requestStart = 0;
+	_inBody = false;
 }
 
 bool	Connection::requestLongerThan(int seconds) const

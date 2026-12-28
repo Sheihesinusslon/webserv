@@ -259,7 +259,7 @@ int	main(void)
 	testNoBody();
 	testReadFile(dir.str());
 	testErrorPages(dir.str());
-	rmdir(dir.str().c_str());
+	std::remove(dir.str().c_str());		// empty by now: remove() takes folders too
 	std::cout << "unit passed: " << g_passed << "   failed: " << g_failed
 		<< std::endl;
 	return (g_failed == 0 ? 0 : 1);

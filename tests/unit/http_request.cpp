@@ -131,6 +131,34 @@ static void	testSplitAnywhere(void)
 	}
 }
 
+// RFC 9112 section 2.2 allows a bare LF as line ending; nc sends one.
+static void	testBareLf(void)
+{
+	const std::string	plain = "GET /a HTTP/1.1\nHost: x\nX-A: 1\r\n\n";
+	const std::string	chunked = "POST /up HTTP/1.1\nHost: a\n"
+		"Transfer-Encoding: chunked\n\n5\nhello\r\n6\n world\n0\nX-T: 1\n\n";
+	const size_t		steps[] = {1, 1000};
+
+	for (size_t i = 0; i < 2; i++)
+	{
+		HttpRequest	a;
+		HttpRequest	b;
+
+		check("bare LF: request line and headers",
+			drive(a, plain, 1000, steps[i]) == HttpRequest::Complete
+			&& a.target() == "/a" && a.header("host") == "x"
+			&& a.header("x-a") == "1");
+		check("bare LF: chunked body and trailers",
+			drive(b, chunked, 1000, steps[i]) == HttpRequest::Complete
+			&& b.body() == "hello world");
+	}
+	HttpRequest	blank;
+	check("bare LF: blank line before the request line is ignored",
+		drive(blank, "\nGET / HTTP/1.0\n\n", 10, 1) == HttpRequest::Complete);
+	check("bare LF: chunk longer than its size is still 400",
+		statusOf(POST + "Transfer-Encoding: chunked\r\n\r\n3\nabcX\n0\n\n", 1000) == 400);
+}
+
 static void	testPipelining(void)
 {
 	HttpRequest	req;
@@ -243,6 +271,7 @@ int	main(void)
 	testAbsoluteForm();
 	testPauseBeforeBody();
 	testSplitAnywhere();
+	testBareLf();
 	testPipelining();
 	testErrors();
 	std::cout << "unit passed: " << g_passed << "   failed: " << g_failed
