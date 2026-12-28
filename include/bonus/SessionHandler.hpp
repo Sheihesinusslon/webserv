@@ -6,7 +6,7 @@
 
 /*
 ** The handler of webserv_bonus: the same answers, plus sessions for CGI
-** scripts. docs/ARCHITECTURE.md section 4, Sessions.
+** scripts. docs/HTTP_MODULE.md, "Sessions (bonus)".
 **
 **   handle()     a script starts: SESSION_ID and SESSION_<KEY> for each
 **                stored value join its environment

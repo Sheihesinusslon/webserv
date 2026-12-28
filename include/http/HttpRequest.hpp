@@ -27,7 +27,7 @@ class HttpRequest
 public:
 	/*
 	** HeadersDone is the state that is not in the first sketch of the
-	** contract (docs/ARCHITECTURE.md section 4), which had only
+	** contract (docs/ARCHITECTURE.md, "Contracts"), which had only
 	** Incomplete / Complete / Error. It exists because client_max_body_size
 	** is a per-location setting: only the headers (Host + path) say which
 	** location applies, and the parser knows nothing about Config. So the

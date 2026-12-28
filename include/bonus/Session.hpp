@@ -9,7 +9,7 @@
 /*
 ** Server-side sessions. The browser holds only a random id, in the
 ** sid cookie; the values live here, in the server's memory, and are gone
-** when the server stops. docs/ARCHITECTURE.md section 4, Sessions.
+** when the server stops. docs/HTTP_MODULE.md, "Sessions (bonus)".
 */
 struct Session
 {

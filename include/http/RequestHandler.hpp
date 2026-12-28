@@ -12,7 +12,7 @@
 
 /*
 ** The contract between the event loop (net, B) and the HTTP layer (http, C).
-** Full description with the loop's side of it: docs/ARCHITECTURE.md section 4.
+** Full description with the loop's side of it: docs/ARCHITECTURE.md, "Contracts".
 **
 ** The loop owns every fd and never reads a header; the handler reads headers
 ** and never calls recv / send / poll. One RequestHandler serves the whole
