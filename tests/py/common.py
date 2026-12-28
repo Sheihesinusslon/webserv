@@ -64,7 +64,8 @@ def can_connect(port):
 class Server:
 	"""A webserv process on one config, stopped with SIGINT."""
 
-	def __init__(self, config, port, limits=None, env=None):
+	def __init__(self, config, port, limits=None, env=None, binary=BIN):
+		self.binary = binary
 		self.config = config
 		self.port = port
 		self.limits = limits
@@ -73,7 +74,7 @@ class Server:
 
 	def start(self):
 		self.log = tempfile.TemporaryFile(mode="w+", errors="replace")
-		self.proc = subprocess.Popen([BIN, self.config], stdout=self.log,
+		self.proc = subprocess.Popen([self.binary, self.config], stdout=self.log,
 			stderr=subprocess.STDOUT, env=self.env,
 			preexec_fn=set_limits(self.limits))
 		if not wait_for(lambda: not self.alive() or can_connect(self.port)) \
@@ -257,10 +258,11 @@ class ServerCase(unittest.TestCase):
 
 	config = None
 	port = None
+	binary = BIN
 
 	@classmethod
 	def setUpClass(cls):
-		cls.server = Server(cls.config, cls.port).start()
+		cls.server = Server(cls.config, cls.port, binary=cls.binary).start()
 
 	@classmethod
 	def tearDownClass(cls):

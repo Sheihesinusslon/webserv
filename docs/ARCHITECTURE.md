@@ -11,6 +11,7 @@ the contracts between modules, and how each subject requirement maps to an owner
 | B - transport & event loop | **serves HTTP** - requests go through the parser and handler; keep-alive, pipelining, 408 for slow clients, back-pressure, large answers, fd exhaustion, CGI scripts run through the same `poll()`. See [NET_MODULE.md](NET_MODULE.md) |
 | C - http & handlers | **in progress** - request parser, response builder and error pages, routing, CGI and GET on files done: every request is routed and refused, sent to a CGI script, or dispatched; GET serves files and lists folders (autoindex), POST stores uploads (section 4, *Uploads*), DELETE removes files (section 6) |
 | CGI | **done**, with the bonus *multiple CGI* - C describes the script as a `CgiJob`, B runs it (section 4); Python and PHP side by side, checked with `www/cgi-bin`, `tests/cgi_tester` and chunked bodies |
+| bonus: cookies & sessions | **done** - `make bonus` builds `webserv_bonus`: server-side sessions for CGI scripts, demo `www/cgi-bin/session.py` (section 4, *Sessions*) |
 | `www/` content | **done** - a demo tree for `config/default.conf`, see [www/README.md](../www/README.md) |
 | test suite | **done** - `make test` runs `tests/run_tests.py`: config checks, the real binary over raw sockets, CGI, limits, and the C++ unit tests. See [TESTING.md](TESTING.md) |
 
@@ -466,6 +467,70 @@ otherwise; `webserv -t` already warns at load).
 `tests/py/test_upload.py` on the real binary: multipart, raw body, chunked, renaming,
 413.
 
+### Sessions (bonus)
+
+`make bonus` builds `webserv_bonus`: the same server, with `SessionHandler`
+(`include/bonus/`) in place of `RequestHandler`. A typedef at the top of `main.cpp`
+picks the class (`ServerHandler`, by `-DBONUS`); `main` builds it and hands it to
+the loop (`EventLoop(config, handler)`), which only sees a `const RequestHandler &`
+and calls its virtual methods. A, B and the mandatory C do not change.
+
+The browser holds only an id, in the `sid` cookie. The values stay in the server's
+memory (`SessionStore`) and are gone when it stops. CGI scripts are the only users, as
+with PHP's `$_SESSION`: files, uploads and error pages never get a cookie.
+
+```
+ browser                      webserv_bonus                         script
+ GET /cgi-bin/session.py ---> handle(): no sid cookie
+                              env SESSION_ID=                  ---> visits = 0 + 1
+                              finishCgi()  <--- X-Session-Set: visits=1
+                              new session 4f1c..., line removed
+ <--- 200, Set-Cookie: sid=4f1c...; Path=/; HttpOnly; SameSite=Lax
+
+ GET, Cookie: sid=4f1c... --> handle(): session found
+                              env SESSION_ID=4f1c...
+                                  SESSION_VISITS=1             ---> visits = 1 + 1 ...
+```
+
+| the script writes | the server |
+|---|---|
+| `X-Session-Set: user=ana` | stores `user`; later runs get `SESSION_USER=ana` |
+| `X-Session-Set: user=` | removes `user` |
+| `X-Session-Destroy: 1` | forgets the session, answers `Set-Cookie: sid=; ...; Max-Age=0` |
+
+- **In** (`handle()`): when the result is `CgiPending`, `SESSION_ID` and one
+  `SESSION_<KEY>` per value join the job's `env`. `SESSION_ID` is there even without a
+  session (empty), so a script can tell it runs under `webserv_bonus`.
+- **Out** (`finishCgi()`): the two header lines are taken out of the script's output
+  before `parseCgiOutput()` reads it, so they never reach the browser. They apply only
+  to a valid answer from a script that exited: a 502 or 504 changes nothing. A new
+  session puts its `Set-Cookie` line in front of the script's headers, so it goes out
+  like any header a script writes.
+- **A session starts with the first value stored**, not with the first request. curl,
+  the 42 tester and siege send no cookies, so a session per request would fill the
+  store with sessions nobody comes back to.
+- **Ids**: 16 bytes from `/dev/urandom` as 32 hex digits, read with `std::ifstream`
+  like the config file (neither socket nor pipe, so no `poll()`). A guessable id gives
+  someone else's session away, so without random bytes no session is created. An id the
+  server does not know is ignored, never adopted.
+- **Limits** (`webserv_bonus.hpp`), so memory stays bounded: 30 min idle
+  (`SESSION_TIMEOUT_SEC`), then forgotten; 1024 sessions, when full the least recently
+  used goes; 16 keys per session, of letters, digits and `_` (case folded, at most 32);
+  values up to 256 bytes. Anything else is ignored.
+- **The cookie has no `Max-Age`**: it lasts until the browser closes, as PHP's
+  `PHPSESSID`, and the server's timeout ends the session. `HttpOnly` hides it from page
+  scripts, `SameSite=Lax` keeps other sites' forms from sending it.
+- **No locking**: two scripts of one session running at once both read the old values,
+  and the last to answer wins.
+- `RequestHandler` keeps no state between requests; `SessionHandler` keeps one, the
+  store. Its methods stay `const` for the loop, so the store is `mutable`.
+
+**Demo:** `www/cgi-bin/session.py`, a visit counter with log in / log out; with the
+mandatory `webserv` it says sessions need `webserv_bonus`. **Tests:**
+`tests/unit/session.cpp` (store, cookie parsing, the handler on
+`tests/configs/valid/cgi.conf`) and `tests/py/test_session.py` (the bonus binary on
+`tests/configs/valid/session.conf`).
+
 ---
 
 ## 5. Request lifecycle
@@ -664,9 +729,9 @@ include/
             StaticFile.hpp  Upload.hpp  Delete.hpp  GET, POST, DELETE (C)   exists
             Cgi.hpp        CgiTarget, environment, output parsing    (C)   exists
   net/      CgiProcess.hpp running a CgiJob: pipes, fork, kill, reap (B)   exists
-  bonus/    bonus-only headers
+  bonus/    Session.hpp  SessionHandler.hpp  webserv_bonus.hpp       sessions, make bonus
 src/
-  config/  net/  http/  main.cpp                                           exists
+  config/  net/  http/  bonus/  main.cpp
 tests/
   run_tests.py  runs everything below (python3, standard library only)
   run_tester.py the 42 tester on configs/tester.conf and YoupiBanane/
@@ -676,7 +741,8 @@ tests/
   unit/     config.cpp  matching.cpp  paths.cpp  listener.cpp  loop.cpp
             connection.cpp  http_request.cpp  handler.cpp
             http_response.cpp  uri.cpp  routing.cpp  cgi.cpp
-            static_file.cpp  autoindex.cpp  upload.cpp  delete.cpp  - run by tests/py/test_unit.py
+            static_file.cpp  autoindex.cpp  upload.cpp  delete.cpp
+            session.cpp  - run by tests/py/test_unit.py
 ```
 
 `Listener` lives in `config/`, not `net/`: A produces it, B only consumes it. Keeping it
@@ -730,4 +796,6 @@ SRC        = main.cpp $(SRC_CONFIG) $(SRC_NET) $(SRC_HTTP)
 | Never crash, even on OOM (II) | all |
 | Makefile, C++98, `-Wall -Wextra -Werror` (II) | all |
 | README (V) | all |
+| Cookies and sessions, bonus (VI) | C, bonus build |
+| Multiple CGI types, bonus (VI) | A maps extensions, C picks the interpreter |
 
