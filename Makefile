@@ -49,7 +49,8 @@ SRC = \
 	$(SRC_HTTP)
 
 SRC_BONUS = \
-	bonus/bonus.cpp
+	bonus/Session.cpp \
+	bonus/SessionHandler.cpp
 
 SRCS        := $(addprefix $(SRC_DIR)/,$(SRC))
 SRCS_BONUS  := $(addprefix $(SRC_DIR)/,$(SRC_BONUS))
@@ -100,7 +101,7 @@ fclean: clean
 
 re: fclean all
 
-test: all
+test: all bonus
 	@python3 tests/run_tests.py
 
 -include $(DEPS)

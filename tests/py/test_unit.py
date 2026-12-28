@@ -7,7 +7,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 
 SOURCES = sorted(glob.glob("src/config/*.cpp") + glob.glob("src/net/*.cpp")
-	+ glob.glob("src/http/*.cpp"))
+	+ glob.glob("src/http/*.cpp") + glob.glob("src/bonus/*.cpp"))
 TESTS = sorted(glob.glob("tests/unit/*.cpp"))
 FLAGS = shlex.split(os.environ.get("UNIT_CXXFLAGS", "-Wall -Wextra -Werror -std=c++98"))
 
