@@ -13,11 +13,15 @@
   ErrorPage        errorResponse(): the server's error_page, or a built-in page
   HttpStatus       reasonPhrase(): "404" -> "Not Found"
   StaticFile       GET:    serveStatic(), mimeType()
+  Autoindex        GET:    the listing of a folder without index (autoindex on)
   Upload           POST:   storeUpload()
   Delete           DELETE: deleteFile()
   Cgi              CGI:    findCgiTarget(), makeCgiJob(), parseCgiOutput()
   FileUtils        checkFile(), readFile(): disk files only
   HttpUtils        toLower(), trim(), hexValue()
+
+  bonus/Session         SessionStore, cookieValue()           (make bonus)
+  bonus/SessionHandler  RequestHandler plus sessions for CGI  (make bonus)
 ```
 
 ---
@@ -159,14 +163,15 @@ too broken to have a `Host`): the built-in page then.
 ## GET
 
 `serveStatic()` (`StaticFile.hpp`), from `route.file`. Checked by
-`tests/unit/static_file.cpp`; the status codes are nginx's.
+`tests/unit/static_file.cpp`, the listing by `tests/unit/autoindex.cpp`; the status
+codes are nginx's.
 
 | request | answer |
 |---|---|
 | a regular file | 200, `Content-Type` from the extension (`mimeType()`); unknown: `application/octet-stream` |
 | a folder, URL without `/` at the end | 301, `Location:` the same URL with `/` (encoded, query kept) |
 | a folder, URL with `/` | its `index` file, 200 |
-| no index file | the listing if `autoindex on` (to come, #12), otherwise 404 |
+| no index file | the listing (`Autoindex.hpp`) if `autoindex on`, otherwise 404 |
 | index there but not readable | 403 |
 | a file with `/` at the end (`/style.css/`) | 404 |
 | missing / not readable / location without `root` | 404 / 403 / 404 |
@@ -321,11 +326,69 @@ request gets 502: the child cannot `execve` and writes nothing. The demo scripts
 
 ---
 
-## Not done yet
+## Sessions (bonus)
 
-- **Directory listing** (`autoindex on`, #12): parsed and inherited by the config; the
-  hook is marked in `StaticFile.cpp`, `directory()`. Until then such a folder is 404.
-- **Cookies and sessions** (bonus).
+`make bonus` builds `webserv_bonus`: the same server, with `SessionHandler`
+(`include/bonus/`) in place of `RequestHandler`. A typedef at the top of `main.cpp`
+picks the class (`ServerHandler`, by `-DBONUS`); `main` builds it and hands it to
+the loop (`EventLoop(config, handler)`), which only sees a `const RequestHandler &`
+and calls its virtual methods. A, B and the mandatory C do not change.
+
+The browser holds only an id, in the `sid` cookie. The values stay in the server's
+memory (`SessionStore`) and are gone when it stops. CGI scripts are the only users, as
+with PHP's `$_SESSION`: files, uploads and error pages never get a cookie.
+
+```
+ browser                      webserv_bonus                         script
+ GET /cgi-bin/session.py ---> handle(): no sid cookie
+                              env SESSION_ID=                  ---> visits = 0 + 1
+                              finishCgi()  <--- X-Session-Set: visits=1
+                              new session 4f1c..., line removed
+ <--- 200, Set-Cookie: sid=4f1c...; Path=/; HttpOnly; SameSite=Lax
+
+ GET, Cookie: sid=4f1c... --> handle(): session found
+                              env SESSION_ID=4f1c...
+                                  SESSION_VISITS=1             ---> visits = 1 + 1 ...
+```
+
+| the script writes | the server |
+|---|---|
+| `X-Session-Set: user=ana` | stores `user`; later runs get `SESSION_USER=ana` |
+| `X-Session-Set: user=` | removes `user` |
+| `X-Session-Destroy: 1` | forgets the session, answers `Set-Cookie: sid=; ...; Max-Age=0` |
+
+- **In** (`handle()`): when the result is `CgiPending`, `SESSION_ID` and one
+  `SESSION_<KEY>` per value join the job's `env`. `SESSION_ID` is there even without a
+  session (empty), so a script can tell it runs under `webserv_bonus`.
+- **Out** (`finishCgi()`): the two header lines are taken out of the script's output
+  before `parseCgiOutput()` reads it, so they never reach the browser. They apply only
+  to a valid answer from a script that exited: a 502 or 504 changes nothing. A new
+  session puts its `Set-Cookie` line in front of the script's headers, so it goes out
+  like any header a script writes.
+- **A session starts with the first value stored**, not with the first request. curl,
+  the 42 tester and siege send no cookies, so a session per request would fill the
+  store with sessions nobody comes back to.
+- **Ids**: 16 bytes from `/dev/urandom` as 32 hex digits, read with `std::ifstream`
+  like the config file (neither socket nor pipe, so no `poll()`). A guessable id gives
+  someone else's session away, so without random bytes no session is created. An id the
+  server does not know is ignored, never adopted.
+- **Limits** (`webserv_bonus.hpp`), so memory stays bounded: 30 min idle
+  (`SESSION_TIMEOUT_SEC`), then forgotten; 1024 sessions, when full the least recently
+  used goes; 16 keys per session, of letters, digits and `_` (case folded, at most 32);
+  values up to 256 bytes. Anything else is ignored.
+- **The cookie has no `Max-Age`**: it lasts until the browser closes, as PHP's
+  `PHPSESSID`, and the server's timeout ends the session. `HttpOnly` hides it from page
+  scripts, `SameSite=Lax` keeps other sites' forms from sending it.
+- **No locking**: two scripts of one session running at once both read the old values,
+  and the last to answer wins.
+- `RequestHandler` keeps no state between requests; `SessionHandler` keeps one, the
+  store. Its methods stay `const` for the loop, so the store is `mutable`.
+
+**Demo:** `www/cgi-bin/session.py`, a visit counter with log in / log out; with the
+mandatory `webserv` it says sessions need `webserv_bonus`. **Tests:**
+`tests/unit/session.cpp` (store, cookie parsing, the handler on
+`tests/configs/valid/cgi.conf`) and `tests/py/test_session.py` (the bonus binary on
+`tests/configs/valid/session.conf`).
 
 ---
 
@@ -339,7 +402,9 @@ request gets 502: the child cannot `execve` and writes nothing. The demo scripts
 | `tests/unit/handler.cpp` | the contract: `bodyLimit()`, 413, keep-alive, parser errors, `finishCgi()` (`handler.conf`) |
 | `tests/unit/routing.cpp` | the routing steps and rules above (`route.conf`) |
 | `tests/unit/static_file.cpp`, `upload.cpp`, `delete.cpp` | GET, POST, DELETE on a temporary tree |
+| `tests/unit/autoindex.cpp` | the listing: nginx's layout, folders first, sorted, hidden files left out, names encoded and escaped |
 | `tests/unit/cgi.cpp` | the three CGI functions and the job `handle()` returns (`cgi.conf`) |
+| `tests/unit/session.cpp` | the session store, cookie parsing, `SessionHandler` on `cgi.conf` |
 
 The same behaviour through the real binary: `tests/py/test_http.py`, `test_upload.py`,
-`test_cgi.py`, see [TESTING.md](TESTING.md).
+`test_cgi.py`, `test_session.py` (`webserv_bonus`), see [TESTING.md](TESTING.md).

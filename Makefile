@@ -28,6 +28,7 @@ SRC_NET = \
 	net/Socket.cpp
 
 SRC_HTTP = \
+	http/Autoindex.cpp \
 	http/Cgi.cpp \
 	http/Delete.cpp \
 	http/ErrorPage.cpp \
@@ -48,7 +49,8 @@ SRC = \
 	$(SRC_HTTP)
 
 SRC_BONUS = \
-	bonus/bonus.cpp
+	bonus/Session.cpp \
+	bonus/SessionHandler.cpp
 
 SRCS        := $(addprefix $(SRC_DIR)/,$(SRC))
 SRCS_BONUS  := $(addprefix $(SRC_DIR)/,$(SRC_BONUS))
@@ -99,7 +101,7 @@ fclean: clean
 
 re: fclean all
 
-test: all
+test: all bonus
 	@python3 tests/run_tests.py
 
 -include $(DEPS)

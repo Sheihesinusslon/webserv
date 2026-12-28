@@ -17,9 +17,9 @@ Each module's internals have their own document:
 |---|---|
 | A - config & routing | **done** - parse, validate, inherit, matchServer, matchLocation, resolvePath; paths on disk checked at load, as warnings |
 | B - transport & event loop | **done** - single `poll()`, keep-alive, pipelining, back-pressure, 408 for slow clients, lingering close, fd exhaustion, out of memory, CGI scripts in the same `poll()` |
-| C - HTTP & handlers | **done but autoindex** - parser, routing, error pages, GET, POST uploads, DELETE, CGI, autoindex |
+| C - HTTP & handlers | **done** - parser, routing, error pages, GET with autoindex, POST uploads, DELETE, CGI |
 | CGI | **done**, with the bonus *multiple CGI* - Python and PHP side by side |
-| bonus: cookies & sessions | not started |
+| bonus: cookies & sessions | **done** - `make bonus` builds `webserv_bonus`: server-side sessions for CGI scripts, demo `www/cgi-bin/session.py`. See [HTTP_MODULE.md](HTTP_MODULE.md), *Sessions* |
 | `www/` content | **done** - a demo tree for `config/default.conf`, see [www/README.md](../www/README.md) |
 | test suite | **done** - `make test`: config checks, the real binary over raw sockets, CGI, limits, the C++ unit tests; the 42 tester, siege and valgrind in a manual workflow |
 
@@ -373,6 +373,13 @@ loop's tests run hand-made jobs through a stand-in handler (`RequestHandler`'s m
 are virtual for that); `tests/py/test_cgi.py` runs real scripts and `tests/cgi_tester`
 through the real server.
 
+### Sessions (bonus)
+
+`webserv_bonus` hands the loop a `SessionHandler`, a subclass of `RequestHandler`
+chosen by a typedef in `main.cpp` (`-DBONUS`). The loop only sees a
+`const RequestHandler &`, so its side of the contract does not change. How sessions
+work: [HTTP_MODULE.md](HTTP_MODULE.md), *Sessions*.
+
 ---
 
 ## 5. Request lifecycle
@@ -494,9 +501,9 @@ include/
   net/      Socket  EventLoop  Connection  CgiProcess                            (B)
   http/     HttpRequest  RequestHandler  Route  Uri                              (C)
             HttpResponse  HttpStatus  ErrorPage
-            StaticFile  Upload  Delete  Cgi        GET, POST, DELETE, CGI
+            StaticFile  Autoindex  Upload  Delete  Cgi   GET, POST, DELETE, CGI
             FileUtils  HttpUtils
-  bonus/    bonus-only headers
+  bonus/    Session  SessionHandler  webserv_bonus.hpp       sessions (make bonus)
 src/
   main.cpp  config/  net/  http/  bonus/
 tests/

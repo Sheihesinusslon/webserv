@@ -1,7 +1,7 @@
 # Testing
 
 ```sh
-make test                                   # build, then run everything
+make test                                   # build webserv and webserv_bonus, then run everything
 python3 tests/run_tests.py                  # the same, without the build
 python3 tests/run_tests.py -k test_http     # one module, class or test (substring)
 python3 tests/run_tests.py -f               # stop at the first failure
@@ -35,8 +35,9 @@ itself (`common.Client`).
 | `test_http.py` | bad input (each gets its code, connection closed, server alive), error pages custom and default, `Allow`, redirect, virtual hosts by `Host`, body limits (413 before the body is sent), pipelining, byte-by-byte request, HTTP/1.0, forty clients at once with the fd count back afterwards |
 | `test_upload.py` | POST through a generated config with its own store: multipart and raw bodies stored intact, chunked, a taken name renamed, `../` dropped from a filename, 413 stores nothing; DELETE: 204, then 404, a folder 403, 405 keeps the file |
 | `test_cgi.py` | scripts in `tests/cgi/` and `tests/cgi_tester`: environment, bodies plain and chunked, 300 KB both ways, error codes, no child left; PHP when `/usr/bin/php-cgi` exists |
+| `test_session.py` | `./webserv_bonus` on `tests/configs/valid/session.conf`, with `tests/cgi/session.py`: no session until a value is stored, values back with the cookie, one session per client, unknown id not adopted, destroy, no cookie on files. Skipped without the bonus binary |
 | `test_resources.py` | 64 MB memory cap (skipped under sanitizers), 16 fds |
-| `test_unit.py` | compiles `src/{config,net,http}/*.cpp` once, in parallel, links each `tests/unit/*.cpp` against it and runs it: a `KO` line or a non-zero exit fails |
+| `test_unit.py` | compiles `src/{config,net,http,bonus}/*.cpp` once, in parallel, links each `tests/unit/*.cpp` against it and runs it: a `KO` line or a non-zero exit fails |
 | `common.py` | `Server` (start, stop with SIGINT, children, fds), `Client`, `fetch`, `exchange`, `ServerCase` |
 
 `test_http.py` runs on `tests/configs/valid/http.conf`, made for it: two sites on port
@@ -60,8 +61,8 @@ Add a method `test_...` to the class that already runs the right config, or a ne
 many similar cases, a table and `self.subTest`. Each config uses its own ports, so
 check `grep -rh listen tests/configs config` before picking one.
 
-GET, POST and DELETE have their checks in `test_server.py`'s `DefaultConf`; add the
-autoindex ones there when it lands: that is the config the evaluator will start.
+GET (autoindex included), POST and DELETE have their checks in `test_server.py`'s
+`DefaultConf`: that is the config the evaluator will start.
 `common.multipart()` builds a form upload, as a browser or `curl -F` sends it.
 
 ---

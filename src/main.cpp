@@ -6,7 +6,11 @@
 #include <exception>
 
 #ifdef BONUS
-# include "webserv_bonus.hpp"
+# include "bonus/SessionHandler.hpp"
+typedef SessionHandler	ServerHandler;
+#else
+# include "http/RequestHandler.hpp"
+typedef RequestHandler	ServerHandler;
 #endif
 
 enum RunMode
@@ -70,8 +74,9 @@ static int	checkConfig(const Config &config, const std::string &path, bool dump)
 
 static int	runServer(const Config &config)
 {
-	EventLoop	loop(config);
-	std::size_t	i;
+	ServerHandler	handler(config);
+	EventLoop		loop(config, handler);
+	std::size_t		i;
 
 	if (!loop.open())
 	{
