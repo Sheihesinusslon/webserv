@@ -62,16 +62,17 @@ QUIZ_BANK.http = [
 		hint: "Clean the input before using it to route.",
 		explain: "Normalise -> route -> enforce rules -> handle -> serialize. B then sends the buffer." },
 
-	{ mode: "basic", type: "single",
-		q: "`autoindex on` and a request for a directory that has no index file. What does nginx answer (our reference)?",
-		options: [
-			"A generated HTML listing of the directory",
-			"404",
-			"403",
-			"The first file in the directory"
-		], answer: 0,
-		hint: "That is what 'directory listing' means.",
-		explain: "With autoindex: a listing. With autoindex off and no index file, nginx answers 403." },
+	{ mode: "basic", type: "match",
+		q: "A GET asks for a folder, such as `/assets/gallery` in `default.conf`. Match each situation to what webserv answers.",
+		left: "THE FOLDER", right: "ANSWER",
+		pairs: [
+			["Asked without `/` at the end", "301 to the same URL with `/`"],
+			["Has the location's `index` file", "That file, 200"],
+			["No index file, `autoindex on`", "A generated HTML listing, 200"],
+			["No index file, `autoindex off`", "404"]
+		],
+		hint: "The `/` comes first: without it, the relative links in the page would point to the wrong folder.",
+		explain: "Add the `/` (301), then the index file, then the listing if allowed. With neither, 404: nginx would say 403, but the 42 tester expects 404." },
 
 	{ mode: "basic", type: "single",
 		q: "How does a browser upload a file with an HTML form?",
@@ -201,6 +202,63 @@ QUIZ_BANK.http = [
 		], answer: 0,
 		hint: "Even on a keep-alive connection, the second request does not 'know' the first.",
 		explain: "Keep-alive reuses the TCP connection, not any state. A cookie carries an id from a response to the next requests, so the server can recognise the client: sessions build on that." },
+
+
+	{ mode: "basic", type: "single",
+		q: "With `default.conf`, two users upload a file called `a.txt` to `/uploads`, one after the other. What is in `www/uploads/` afterwards?",
+		options: [
+			"`a.txt` and `a-1.txt`: an upload never overwrites a file",
+			"One `a.txt`: the second upload replaced the first",
+			"One `a.txt`: the second upload got 409 Conflict",
+			"Two `a.txt`, in two sub-folders"
+		], answer: 0,
+		hint: "Losing the first user's file would be a bad surprise.",
+		explain: "Files are created with `O_CREAT | O_EXCL`, which fails when the name is taken; then `a-1.txt`, `a-2.txt`... are tried. Both uploads get 201 Created." },
+
+	{ mode: "basic", type: "single",
+		q: "An upload form sends a file whose name is `../../etc/passwd`. Where does webserv store it?",
+		options: [
+			"As `passwd` inside the upload folder: only the last part of the name is kept",
+			"In `/etc/passwd`, replacing the real one",
+			"Nowhere: the whole request gets 500",
+			"As `../../etc/passwd` inside the upload folder, dots and all"
+		], answer: 0,
+		hint: "The client chooses the name, so the server must not trust it.",
+		explain: "Everything up to the last `/` is dropped, so a name can never leave the store. Hidden names (`.x`), control bytes and names over 255 bytes get 400." },
+
+	{ mode: "basic", type: "match",
+		q: "With `default.conf`, `/uploads` allows `GET POST DELETE` and `/assets` only `GET`. Match each DELETE to its answer.",
+		left: "DELETE ...", right: "ANSWER",
+		pairs: [
+			["`/uploads/a.txt`, a file that exists", "204 No Content: removed"],
+			["`/uploads/a.txt` a second time", "404: already gone"],
+			["`/uploads/old/`, a folder", "403: folders are never removed"],
+			["`/assets/logo.svg`", "405 with `Allow: GET`"]
+		],
+		hint: "One answer has no body at all.",
+		explain: "Success has nothing to say: 204, no body. The method check comes first (405), then the target: missing 404, a folder 403." },
+
+	{ mode: "basic", type: "order",
+		q: "Bonus: how does a cookie let `webserv_bonus` recognise a browser? Put the steps in order.",
+		items: [
+			"An answer carries `Set-Cookie: sid=4f1c...`",
+			"The browser stores the cookie for that site",
+			"Each later request to the site carries `Cookie: sid=4f1c...`",
+			"The server finds the session with that id and knows who is asking"
+		],
+		hint: "The server sets it once; the browser sends it back every time.",
+		explain: "HTTP is stateless: the cookie is the only link between two requests. `webserv_bonus` puts only an id in it; the values stay in the server." },
+
+	{ mode: "basic", type: "single",
+		q: "Bonus: the session demo (`/cgi-bin/session.py`) remembers your name after you log in. Where is the name stored?",
+		options: [
+			"In the server's memory, under the session id; the browser's cookie holds only that random id",
+			"In the cookie itself, so the browser sends the name back each time",
+			"In a file in `www/uploads/`",
+			"In the script, which keeps running between requests"
+		], answer: 0,
+		hint: "Anything inside a cookie can be read and changed by the user.",
+		explain: "A cookie `user=admin` could simply be edited. A random 128-bit id cannot be guessed, and the values never leave the server. They are lost when it stops." },
 
 	/* ---------------- advanced ---------------- */
 
@@ -384,5 +442,83 @@ QUIZ_BANK.http = [
 			"`/a%20b`"
 		], answer: 0,
 		hint: "Normalising is a later step.",
-		explain: "The parser keeps the raw target. Splitting the query and decoding happen in C's normalisation, before routing." }
+		explain: "The parser keeps the raw target. Splitting the query and decoding happen in C's normalisation, before routing." },
+	{ mode: "advanced", type: "single",
+		q: "With `autoindex off` and no index file, nginx answers 403 for a folder. What does webserv answer, and why?",
+		options: [
+			"404: the 42 tester requires it; an index file that exists but cannot be read stays 403",
+			"403, exactly like nginx",
+			"200 with an empty page",
+			"301 to the parent folder"
+		], answer: 0,
+		hint: "One of the deliberate differences from nginx, made for a test program.",
+		explain: "ARCHITECTURE.md lists it among the places where we differ from nginx. `serveStatic()` answers 404 for a folder with nothing to show." },
+
+	{ mode: "advanced", type: "single",
+		q: "Someone uploads a file named `<img src=x onerror=alert(1)>.txt`, then opens the `/uploads/` listing. Why does no script run in the browser?",
+		options: [
+			"The listing HTML-escapes names in the text and URL-encodes them in the links",
+			"Browsers never run scripts in a listing",
+			"The upload refused the name with 400",
+			"The listing hides files whose name contains `<`"
+		], answer: 0,
+		hint: "The listing is HTML built from names chosen by users.",
+		explain: "`<` becomes `&lt;` in the text and `%3C` in the `href`, so a name is shown, never interpreted. Without that, one upload could inject markup into every visitor's page." },
+
+	{ mode: "advanced", type: "match",
+		q: "Every POST that is not for a CGI script goes to `storeUpload()`. Match each case to the answer.",
+		left: "POST", right: "ANSWER",
+		pairs: [
+			["The location has no `upload_store`", "403"],
+			["A multipart body with a file part", "201, with `Location` when a GET can reach the file"],
+			["A multipart body with only plain fields, no file", "400"],
+			["`upload_store` names a folder the server cannot write", "500"]
+		],
+		hint: "Not allowed, done, nothing to store, the server's own fault.",
+		explain: "`upload_store` is the permission. The whole body is checked before the first write, and the files of a failed request are removed: all or nothing." },
+
+	{ mode: "advanced", type: "single",
+		q: "Before a DELETE, `deleteFile()` checks `access(folder, W_OK | X_OK)` on the folder that holds the file, not on the file. Why?",
+		options: [
+			"Removing a name changes the folder, not the file: as with `rm`, the folder's permissions decide",
+			"The file is always read-only",
+			"`access()` cannot check files",
+			"To find out whether the folder exists"
+		], answer: 0,
+		hint: "Try `rm` on a read-only file in a folder you own.",
+		explain: "No write permission on the folder: 403. The removal itself is `std::remove()`, because `unlink` is not in the subject's list of allowed functions." },
+
+	{ mode: "advanced", type: "single",
+		q: "Bonus: `webserv_bonus` creates a session only when a script stores its first value, not for every request that comes without a cookie. Why?",
+		options: [
+			"curl, siege and the 42 tester never send cookies back: one new session per request would fill the store",
+			"Browsers refuse cookies on the first request",
+			"A session id can only be made after a POST",
+			"The subject forbids `Set-Cookie` on static files"
+		], answer: 0,
+		hint: "Think of 25 siege clients sending thousands of requests, none with a cookie.",
+		explain: "Files, uploads and error pages never get a cookie. The store has limits anyway: 1024 sessions (the least recently used goes), 30 min idle." },
+
+	{ mode: "advanced", type: "single",
+		q: "Bonus: why are session ids 16 bytes read from `/dev/urandom`, not made with `rand()` or a counter?",
+		options: [
+			"A guessable id lets anyone take over another user's session by sending it in a `Cookie` header",
+			"`rand()` is not C++98",
+			"Browsers only store cookies of exactly 32 characters",
+			"`/dev/urandom` is faster than `rand()`"
+		], answer: 0,
+		hint: "The id is the only proof of who you are.",
+		explain: "128 random bits cannot be guessed. `/dev/urandom` is read like the config file, with `std::ifstream`: neither a socket nor a pipe, so no `poll()`. An unknown id sent by a client is never adopted." },
+
+	{ mode: "advanced", type: "match",
+		q: "Bonus: `Set-Cookie: sid=...; Path=/; HttpOnly; SameSite=Lax`. Match each part to its job.",
+		left: "ATTRIBUTE", right: "JOB",
+		pairs: [
+			["`Path=/`", "The cookie is sent with every URL of the site"],
+			["`HttpOnly`", "Page scripts (JavaScript) cannot read it"],
+			["`SameSite=Lax`", "Not sent with forms posted from other sites"],
+			["No `Max-Age`", "It lasts until the browser closes"]
+		],
+		hint: "Where, who can read it, from where, how long.",
+		explain: "Like PHP's `PHPSESSID`. Logging out sends the cookie empty with `Max-Age=0`, which deletes it." }
 ];

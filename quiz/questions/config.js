@@ -175,7 +175,19 @@ QUIZ_BANK.config = [
 			"403"
 		], answer: 0,
 		hint: "`index` is the default file for a directory.",
-		explain: "A directory request serves its index file when it exists. Only without one does `autoindex` (listing or 403) matter." },
+		explain: "A directory request serves its index file when it exists. Only without one does `autoindex` matter: a listing, or 404 when it is off." },
+
+
+	{ mode: "basic", type: "single",
+		q: "`./webserv -t` prints `warning: ... location /kapouet: root '/tmp/www' not found`, then says the test is successful. Why only a warning?",
+		options: [
+			"As in nginx: files can appear or disappear after startup anyway, so requests cope with it (here: 404); the config itself is valid",
+			"`-t` ignores errors and shows them as warnings",
+			"The server creates `/tmp/www` when it starts",
+			"Paths are never checked; the warning comes from the shell"
+		], answer: 0,
+		hint: "The server must handle a missing folder at request time anyway.",
+		explain: "`checkPaths()` warns about `root`, `upload_store`, `error_page` and the CGI interpreters. A missing `error_page` gives the built-in page; a missing interpreter fails only that CGI request." },
 
 	/* ---------------- advanced ---------------- */
 

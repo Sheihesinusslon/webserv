@@ -194,6 +194,30 @@ QUIZ_BANK.cgi = [
 		hint: "The script writes CGI headers, not a full HTTP response.",
 		explain: "The server turns the script's headers + body into a real HTTP response: status line, `Content-Length`, `Date`..." },
 
+
+	{ mode: "basic", type: "single",
+		q: "Bonus: `location /cgi-bin` in `default.conf` has two `cgi_ext` lines. A request for `/cgi-bin/hello.php` comes in. What runs?",
+		code: "location /cgi-bin {\n\troot www/cgi-bin;\n\tcgi_ext .py /usr/bin/python3;\n\tcgi_ext .php /usr/bin/php-cgi;\n}",
+		options: [
+			"`/usr/bin/php-cgi` with the script: the extension picks the interpreter",
+			"`/usr/bin/python3`, the first `cgi_ext` line",
+			"Both, one after the other",
+			"Nothing: a location can have only one `cgi_ext`"
+		], answer: 0,
+		hint: "That is the 'several CGI types' bonus.",
+		explain: "Each `cgi_ext` maps one extension to one interpreter. Everything else about running the script is the same for both." },
+
+	{ mode: "basic", type: "single",
+		q: "Bonus: a CGI script under `webserv_bonus` counts the visits of a session. How does it read and change the session?",
+		options: [
+			"It reads `SESSION_VISITS` from its environment and prints the header `X-Session-Set: visits=2`, which the server applies and removes",
+			"It opens the server's session file and edits it",
+			"It parses the `Cookie` header and sends a new `Set-Cookie` with all the values",
+			"It keeps the counter in a global variable between requests"
+		], answer: 0,
+		hint: "A script gets the request through environment variables, and answers with headers.",
+		explain: "The values come in as `SESSION_<KEY>` variables; `X-Session-Set: key=value` and `X-Session-Destroy: 1` change them. The server takes those lines out, so the browser never sees them." },
+
 	/* ---------------- advanced ---------------- */
 
 	{ mode: "advanced", type: "single",
@@ -216,7 +240,7 @@ QUIZ_BANK.cgi = [
 			"It doesn't need to"
 		], answer: 0,
 		hint: "A socket is only really closed when every process holding it closes it.",
-		explain: "The child closes every fd the loop knows. Close-on-exec cannot be used: it needs `F_SETFD`, and the subject allows only `F_SETFL`." },
+		explain: "The child closes every fd the loop knows. Close-on-exec cannot be used: `FD_CLOEXEC` is set with `F_SETFD`, which is not among the `fcntl` flags the subject allows." },
 
 	{ mode: "advanced", type: "single",
 		q: "What must the script's output contain at least, for a valid answer?",
@@ -431,5 +455,15 @@ QUIZ_BANK.cgi = [
 		options: ["502: a declared length longer than the output is invalid", "A 40-byte body", "Padding to 100", "504"],
 		answer: 0,
 		hint: "A longer body would be cut to the declared length; a shorter one...",
-		explain: "Longer than declared: cut. Shorter than declared: the script did not finish its answer -> 502." }
+		explain: "Longer than declared: cut. Shorter than declared: the script did not finish its answer -> 502." },
+	{ mode: "advanced", type: "single",
+		q: "Bonus: `SessionHandler::finishCgi()` takes the `X-Session-*` lines out of the script's output. When does it apply them?",
+		options: [
+			"Only when the rest of the output is a valid CGI answer: a script that fails changes nothing",
+			"As soon as they are read, whatever comes after",
+			"On the next request of that session",
+			"Never: the script changes the session itself"
+		], answer: 0,
+		hint: "Half an answer should not log you in.",
+		explain: "Invalid output is a 502 and the session stays as it was. For a new session, `Set-Cookie` goes in front of the script's headers." }
 ];

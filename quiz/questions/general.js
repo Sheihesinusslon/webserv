@@ -210,6 +210,18 @@ QUIZ_BANK.general = [
 		hint: "Try `listen 80;` as a normal user and read the error.",
 		explain: "Below 1024, `bind()` fails with 'Permission denied' unless you are root. 8080 is the usual stand-in. (HTTPS is 443.)" },
 
+
+	{ mode: "basic", type: "single",
+		q: "The evaluator asks to see the cookie and session bonus. What do you show?",
+		options: [
+			"`make bonus`, `./webserv_bonus`, then `/cgi-bin/session.py` in the browser: the visit counter grows on reload, a login survives reloads, the `sid` cookie shows in the dev tools",
+			"`./webserv` with a special bonus config file",
+			"`make test`: sessions can only be seen in the tests",
+			"A page that counts visits in JavaScript"
+		], answer: 0,
+		hint: "The bonus is a separate binary with its own Makefile rule.",
+		explain: "Same `config/default.conf`. A private window gets its own session, and logging out clears the cookie (`Max-Age=0`)." },
+
 	/* ---------------- advanced ---------------- */
 
 	{ mode: "advanced", type: "single",
@@ -277,5 +289,26 @@ QUIZ_BANK.general = [
 			"The second one watches the CGI pipes; client sockets use the first"
 		], answer: 0,
 		hint: "Open the header and read the line.",
-		explain: "Say it before the evaluator asks. Listeners, clients and CGI pipes all go through the single call in `runOnce()`." }
+		explain: "Say it before the evaluator asks. Listeners, clients and CGI pipes all go through the single call in `runOnce()`." },
+	{ mode: "advanced", type: "single",
+		q: "`make bonus` builds `webserv_bonus` with sessions. How do they get into the server without changing the event loop?",
+		options: [
+			"`SessionHandler` derives from `RequestHandler`, whose methods are virtual; `main` picks the class with a `typedef` under `-DBONUS` and passes it to `EventLoop`",
+			"`#ifdef BONUS` blocks inside `EventLoop.cpp`",
+			"A second event loop runs for the cookies",
+			"`main` forks a session process next to the server"
+		], answer: 0,
+		hint: "The loop only holds a `const RequestHandler &`.",
+		explain: "Dependency injection: the loop calls `handle()`, `finishCgi()`... on whatever handler it was given. The loop's unit tests use the same door to pass a stand-in handler." },
+
+	{ mode: "advanced", type: "single",
+		q: "`RequestHandler`'s methods are `const`, but `SessionHandler` changes its session store on every request. How?",
+		options: [
+			"The store is a `mutable` member: the loop keeps its `const` interface, and the state kept across requests sits in one marked place",
+			"It uses `const_cast` on `this`",
+			"The store is a global variable",
+			"The methods are not `const` in the bonus build"
+		], answer: 0,
+		hint: "C++ has a keyword for 'may change even inside a const object'.",
+		explain: "`mutable SessionStore _sessions;`. The interface the loop sees is the same in both builds." }
 ];

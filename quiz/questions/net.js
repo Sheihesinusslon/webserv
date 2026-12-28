@@ -42,7 +42,7 @@ QUIZ_BANK.net = [
 		left: "CLOCK", right: "WHEN IT RUNS OUT",
 		pairs: [
 			["Idle timer (60 s, reset by every byte)", "Close quietly, no answer"],
-			["Request deadline (30 s, from the first byte, never reset)", "Answer 408, then close"],
+			["Request deadline (30 s from the first byte; body bytes restart it)", "Answer 408, then close"],
 			["CGI clock (30 s, from the script's start)", "Kill the script, answer 504"]
 		],
 		hint: "Only one of them has nobody to answer.",
@@ -53,7 +53,7 @@ QUIZ_BANK.net = [
 		options: ["408 Request Timeout after 30 s, then close", "Nothing, ever", "400 Bad Request at once", "Closed silently after 60 s"],
 		answer: 0,
 		hint: "Every byte resets the idle timer. Not the other one.",
-		explain: "The request deadline starts at the first byte and never resets: 408 at 30 s, then close." },
+		explain: "The request deadline starts at the first byte, and header bytes do not restart it (only body bytes do, so a slow upload that keeps moving is not cut off): 408 at 30 s, then close." },
 
 	{ mode: "basic", type: "single",
 		q: "A client sends request after request but never reads the answers. Why doesn't the server's memory grow?",
